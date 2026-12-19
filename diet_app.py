@@ -1,4 +1,4 @@
-# diet_app.py  (version 26)  - run with:  streamlit run diet_app.py
+# diet_app.py  (version 35)  - run with:  streamlit run diet_app.py
 # 6 pages: Home, Add Food, My Day, Progress, Workout, Profile. 
 import csv
 import glob
@@ -24,16 +24,136 @@ def now_local():
     return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TZ_HOURS)
 
 
-ADMIN_PIN = "9174"      # <- CHANGE THIS. Owner-only admin PIN. On Streamlit Cloud, better set admin_pin in Settings > Secrets (the GitHub repo is public)
+# Owner-only admin PIN. There is NO built-in PIN on purpose: the GitHub repo is
+# public, so admin works ONLY when admin_pin is set in Streamlit Secrets.
+ADMIN_PIN = ""
 try:
     if "admin_pin" in st.secrets:
-        ADMIN_PIN = str(st.secrets["admin_pin"])
+        ADMIN_PIN = str(st.secrets["admin_pin"]).strip()
 except Exception:
-    pass
+    ADMIN_PIN = ""
+# Invite codes. Put them in Streamlit Secrets, for example:
+#   invite_codes = ["YOURCODE123", "ANOTHERCODE456"]
+# When the list is empty or missing, no invite is asked (open app).
+INVITE_CODES = []
+try:
+    if "invite_codes" in st.secrets:
+        _ic = st.secrets["invite_codes"]
+        if isinstance(_ic, str):
+            _ic = [_ic]
+        INVITE_CODES = [str(c).strip() for c in _ic if str(c).strip()]
+except Exception:
+    INVITE_CODES = []
+
+
+# Once a code is accepted, this browser remembers it for a year, so the code is
+# asked only one time per device. The cookie never holds the code itself, only a
+# hash of it, and it stops working as soon as the code in Secrets is changed.
+INVITE_COOKIE = "mu_invite_ok"
+INVITE_COOKIE_DAYS = 365
+INVITE_SALT = "muscleup-invite-v1"
+_INVITE_CM = None
+_INVITE_CM_TRIED = False
+
+
+def invite_hash(code):
+    return hashlib.pbkdf2_hmac("sha256", str(code).encode("utf-8"),
+                               INVITE_SALT.encode("utf-8"), 20000).hex()
+
+
+def invite_cookie_manager():
+    """The cookie helper, or None when it is not installed or not usable."""
+    global _INVITE_CM, _INVITE_CM_TRIED
+    if _INVITE_CM_TRIED:
+        return _INVITE_CM
+    _INVITE_CM_TRIED = True
+    try:
+        import extra_streamlit_components as stx
+        _INVITE_CM = stx.CookieManager(key="mu_invite_cookie")
+    except Exception:
+        _INVITE_CM = None
+    return _INVITE_CM
+
+
+def invite_cookie_matches():
+    """True when this browser already passed the invite. Never raises."""
+    cm = invite_cookie_manager()
+    if cm is None:
+        return False
+    try:
+        val = cm.get(cookie=INVITE_COOKIE)
+    except Exception:
+        return False
+    if not val:
+        return False
+    try:
+        for c in INVITE_CODES:
+            if hmac.compare_digest(str(val), invite_hash(c)):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def invite_remember(code):
+    """Remember a correct code on this device. Silent when it cannot."""
+    cm = invite_cookie_manager()
+    if cm is None:
+        return False
+    val = invite_hash(code)
+    try:
+        cm.set(INVITE_COOKIE, val, max_age=INVITE_COOKIE_DAYS * 24 * 3600, path="/")
+        return True
+    except Exception:
+        pass
+    try:
+        cm.set(INVITE_COOKIE, val, expires_at=now_local() + timedelta(days=INVITE_COOKIE_DAYS), path="/")
+        return True
+    except Exception:
+        pass
+    try:
+        cm.set(INVITE_COOKIE, val, path="/")
+        return True
+    except Exception:
+        return False
+
+
+def invite_ok():
+    if not INVITE_CODES:
+        return True
+    if st.session_state.get("invite_ok"):
+        return True
+    try:
+        k = st.query_params.get("key", "")
+        if isinstance(k, (list, tuple)):
+            k = k[0] if k else ""
+        if str(k).strip() in INVITE_CODES:
+            st.session_state.invite_ok = True
+            invite_remember(str(k).strip())
+            return True
+    except Exception:
+        pass
+    # this device may already have been let in
+    if invite_cookie_matches():
+        st.session_state.invite_ok = True
+        return True
+    # the cookie helper needs one extra pass before it can hand back its value
+    if not st.session_state.get("invite_cookie_checked"):
+        st.session_state.invite_cookie_checked = True
+        if invite_cookie_manager() is not None:
+            rerun_app()
+    return False
+
+
 APP_NAME = "MuscleUp"   # <- change the app name here (one place only)
 LOGO_FILE = "logo.png"  # put logo.png in the same folder as this file
 
 st.set_page_config(page_title=APP_NAME, page_icon="💪", layout="centered")
+
+# finish remembering a code accepted on the previous run
+_pending_invite = st.session_state.pop("invite_pending", None)
+if _pending_invite and INVITE_CODES:
+    invite_remember(_pending_invite)
 
 # ------------------------------------------------------------- splash screen
 if "splash_done" not in st.session_state:
@@ -1237,6 +1357,103 @@ def show_timer(title, default_seconds, presets):
 
 # --------------------------------------------------------------- saving data
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# --------------------------------------------------------------- online saving
+# Your data lives in a free Supabase database, so it is still there after the
+# app sleeps or is redeployed. Both values are read from Streamlit Secrets only;
+# they are never written in this file (the GitHub repo is public).
+SUPA_URL = ""
+SUPA_KEY = ""
+try:
+    if "supabase_url" in st.secrets and "supabase_key" in st.secrets:
+        SUPA_URL = str(st.secrets["supabase_url"]).strip().rstrip("/")
+        SUPA_KEY = str(st.secrets["supabase_key"]).strip()
+except Exception:
+    SUPA_URL = ""
+    SUPA_KEY = ""
+
+
+def supa_on():
+    return bool(SUPA_URL and SUPA_KEY and SUPA_URL.startswith("http"))
+
+
+def _supa(method, path, body=None, prefer=None):
+    """One REST call to the database. Raises on any problem."""
+    url = SUPA_URL + "/rest/v1/" + path
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("apikey", SUPA_KEY)
+    req.add_header("Authorization", "Bearer " + SUPA_KEY)
+    req.add_header("Content-Type", "application/json")
+    if prefer:
+        req.add_header("Prefer", prefer)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        txt = r.read().decode("utf-8")
+    return json.loads(txt) if txt.strip() else None
+
+
+def db_load(slug_, store):
+    """The saved payload, or None when this person has no row yet.
+    Raises when the read itself failed, so a failure is never read as empty data."""
+    rows = _supa("GET", "muscleup_store?slug=eq.%s&store=eq.%s&select=payload"
+                 % (urllib.parse.quote(str(slug_)), urllib.parse.quote(str(store))))
+    if isinstance(rows, list) and rows:
+        return rows[0].get("payload")
+    return None
+
+
+def db_save(slug_, store, payload):
+    _supa("POST", "muscleup_store",
+          body={"slug": str(slug_), "store": str(store), "payload": payload},
+          prefer="return=minimal,resolution=merge-duplicates")
+
+
+def db_create(slug_, store, payload):
+    """Create only if the row does not exist. True = created, False = already there."""
+    try:
+        _supa("POST", "muscleup_store",
+              body={"slug": str(slug_), "store": str(store), "payload": payload},
+              prefer="return=minimal")
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            return False
+        raise
+
+
+@st.cache_data(ttl=3000, show_spinner=False)
+def _supa_ping():
+    """One tiny read when the app starts. Keeps a free database from pausing."""
+    try:
+        _supa("GET", "muscleup_store?select=slug&limit=1")
+        return True
+    except Exception:
+        return False
+
+
+def _supa_note_fail(e):
+    st.session_state.save_ok = False
+    st.session_state.supa_err = "%s: %s" % (type(e).__name__, e)
+
+
+SAVE_FAIL_TEXT = "Could not save online. Your change is NOT saved. Please check the internet and try again."
+
+# Local files are an explicit OPT-IN for the owner's own laptop. On the cloud,
+# missing or broken database secrets stop the app with a visible error instead
+# of quietly saving to files that get wiped on the next restart.
+LOCAL_MODE = False
+try:
+    if "local_mode" in st.secrets:
+        LOCAL_MODE = str(st.secrets["local_mode"]).strip().lower() in ("1", "true", "yes", "on")
+except Exception:
+    LOCAL_MODE = False
+
+if not supa_on() and not LOCAL_MODE:
+    st.error("MuscleUp is not set up yet. The owner must add supabase_url and supabase_key in Streamlit Secrets.")
+    st.stop()
+
+if supa_on():
+    _supa_ping()
 # These three paths are set for the current user right after the "Who are you?" screen.
 PROFILE_FILE = ""
 LOG_FILE = ""
@@ -1274,29 +1491,58 @@ if "save_ok" not in st.session_state:
 
 def load_profile():
     prof = dict(DEFAULT_PROFILE)
-    try:
-        if os.path.exists(PROFILE_FILE):
-            with open(PROFILE_FILE, "r", encoding="utf-8") as f:
-                prof.update(json.load(f))
-    except Exception:
-        pass
+    if supa_on():
+        p = db_load(slug, "profile")  # raises if the read failed
+        if isinstance(p, dict):
+            prof.update(p)
+        else:
+            st.session_state.profile_missing = True  # no row yet: first use
+    else:
+        try:
+            if os.path.exists(PROFILE_FILE):
+                with open(PROFILE_FILE, "r", encoding="utf-8") as f:
+                    prof.update(json.load(f))
+        except Exception:
+            pass
     if prof["activity"] not in ACTIVITY:
         prof["activity"] = DEFAULT_PROFILE["activity"]
     if prof["goal"] not in GOALS:
         prof["goal"] = DEFAULT_PROFILE["goal"]
     return prof
 
-
 def save_profile(prof):
+    if supa_on():
+        try:
+            db_save(slug, "profile", prof)
+            return True
+        except Exception as e:
+            _supa_note_fail(e)
+            st.error(SAVE_FAIL_TEXT)
+            return False
     try:
         with open(PROFILE_FILE, "w", encoding="utf-8") as f:
             json.dump(prof, f)
-    except Exception:
-        st.session_state.save_ok = False
-
+        return True
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not save to a file. Your change is NOT saved.")
+        return False
 
 def load_log():
     rows = []
+    if supa_on():
+        d = db_load(slug, "log")  # raises if the read failed
+        if isinstance(d, list):
+            for r in d:
+                try:
+                    r["id"] = int(r["id"])
+                    r["qty"] = float(r["qty"])
+                    r["kcal"] = float(r["kcal"])
+                    r["protein"] = float(r["protein"])
+                    rows.append(r)
+                except Exception:
+                    pass
+        return rows
     try:
         if os.path.exists(LOG_FILE):
             with open(LOG_FILE, "r", encoding="utf-8", newline="") as f:
@@ -1313,20 +1559,42 @@ def load_log():
         pass
     return rows
 
-
 def save_log(rows):
+    if supa_on():
+        try:
+            db_save(slug, "log", rows)
+            return True
+        except Exception as e:
+            _supa_note_fail(e)
+            st.error(SAVE_FAIL_TEXT)
+            return False
     try:
         with open(LOG_FILE, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=LOG_COLS, extrasaction="ignore")
             w.writeheader()
             for r in rows:
                 w.writerow(r)
-    except Exception:
-        st.session_state.save_ok = False
-
+        return True
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not save to a file. Your change is NOT saved.")
+        return False
 
 def load_workout():
     rows = []
+    if supa_on():
+        d = db_load(slug, "workout")  # raises if the read failed
+        if isinstance(d, list):
+            for r in d:
+                try:
+                    r["id"] = int(r["id"])
+                    r["sets"] = int(float(r["sets"]))
+                    r["reps"] = int(float(r["reps"]))
+                    r["weight"] = float(r["weight"])
+                    rows.append(r)
+                except Exception:
+                    pass
+        return rows
     try:
         if os.path.exists(WORKOUT_FILE):
             with open(WORKOUT_FILE, "r", encoding="utf-8", newline="") as f:
@@ -1343,20 +1611,38 @@ def load_workout():
         pass
     return rows
 
-
 def save_workout(rows):
+    if supa_on():
+        try:
+            db_save(slug, "workout", rows)
+            return True
+        except Exception as e:
+            _supa_note_fail(e)
+            st.error(SAVE_FAIL_TEXT)
+            return False
     try:
         with open(WORKOUT_FILE, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=WORKOUT_COLS, extrasaction="ignore")
             w.writeheader()
             for r in rows:
                 w.writerow(r)
-    except Exception:
-        st.session_state.save_ok = False
-
+        return True
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not save to a file. Your change is NOT saved.")
+        return False
 
 def load_water():
     water = {}
+    if supa_on():
+        d = db_load(slug, "water")  # raises if the read failed
+        if isinstance(d, dict):
+            for k, v in d.items():
+                try:
+                    water[str(k)] = int(float(v))
+                except Exception:
+                    pass
+        return water
     try:
         if os.path.exists(WATER_FILE):
             with open(WATER_FILE, "r", encoding="utf-8", newline="") as f:
@@ -1369,20 +1655,36 @@ def load_water():
         pass
     return water
 
-
 def save_water(water):
+    if supa_on():
+        try:
+            db_save(slug, "water", water)
+            return True
+        except Exception as e:
+            _supa_note_fail(e)
+            st.error(SAVE_FAIL_TEXT)
+            return False
     try:
         with open(WATER_FILE, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["date", "glasses"])
             w.writeheader()
             for k in sorted(water.keys()):
                 w.writerow({"date": k, "glasses": water[k]})
-    except Exception:
-        st.session_state.save_ok = False
-
+        return True
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not save to a file. Your change is NOT saved.")
+        return False
 
 def load_rating():
     rows = []
+    if supa_on():
+        d = db_load(slug, "rating")  # raises if the read failed
+        if isinstance(d, list):
+            for r in d:
+                if r.get("date") and r.get("rating"):
+                    rows.append({"date": r["date"], "rating": r["rating"], "groups": r.get("groups", "")})
+        return rows
     try:
         if os.path.exists(RATING_FILE):
             with open(RATING_FILE, "r", encoding="utf-8", newline="") as f:
@@ -1393,49 +1695,87 @@ def load_rating():
         pass
     return rows
 
-
 def save_rating(rows):
+    if supa_on():
+        try:
+            db_save(slug, "rating", rows)
+            return True
+        except Exception as e:
+            _supa_note_fail(e)
+            st.error(SAVE_FAIL_TEXT)
+            return False
     try:
         with open(RATING_FILE, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["date", "rating", "groups"])
             w.writeheader()
             for r in rows:
                 w.writerow(r)
-    except Exception:
-        st.session_state.save_ok = False
-
+        return True
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not save to a file. Your change is NOT saved.")
+        return False
 
 MEASURE_COLS = ["date", "chest", "waist", "arms"]
 
 
 def load_measure():
     rows = []
+    if supa_on():
+        d = db_load(slug, "measure")  # raises if the read failed
+        if isinstance(d, list):
+            for r in d:
+                try:
+                    rows.append({"date": r["date"], "chest": float(r["chest"]),
+                                 "waist": float(r["waist"]), "arms": float(r["arms"])})
+                except Exception:
+                    pass
+        return rows
     try:
         if os.path.exists(MEASURE_FILE):
             with open(MEASURE_FILE, "r", encoding="utf-8", newline="") as f:
                 for r in csv.DictReader(f):
                     try:
-                        rows.append({"date": r["date"], "chest": float(r["chest"]), "waist": float(r["waist"]), "arms": float(r["arms"])})
+                        rows.append({"date": r["date"], "chest": float(r["chest"]),
+                                     "waist": float(r["waist"]), "arms": float(r["arms"])})
                     except Exception:
                         pass
     except Exception:
         pass
     return rows
 
-
 def save_measure(rows):
+    if supa_on():
+        try:
+            db_save(slug, "measure", rows)
+            return True
+        except Exception as e:
+            _supa_note_fail(e)
+            st.error(SAVE_FAIL_TEXT)
+            return False
     try:
         with open(MEASURE_FILE, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=MEASURE_COLS)
             w.writeheader()
             for r in rows:
                 w.writerow(r)
-    except Exception:
-        st.session_state.save_ok = False
-
+        return True
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not save to a file. Your change is NOT saved.")
+        return False
 
 def load_weights():
     rows = []
+    if supa_on():
+        d = db_load(slug, "weights")  # raises if the read failed
+        if isinstance(d, list):
+            for r in d:
+                try:
+                    rows.append({"date": r["date"], "weight": float(r["weight"])})
+                except Exception:
+                    pass
+        return rows
     try:
         if os.path.exists(WEIGHT_FILE):
             with open(WEIGHT_FILE, "r", encoding="utf-8", newline="") as f:
@@ -1448,17 +1788,26 @@ def load_weights():
         pass
     return rows
 
-
 def save_weights(rows):
+    if supa_on():
+        try:
+            db_save(slug, "weights", rows)
+            return True
+        except Exception as e:
+            _supa_note_fail(e)
+            st.error(SAVE_FAIL_TEXT)
+            return False
     try:
         with open(WEIGHT_FILE, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["date", "weight"])
             w.writeheader()
             for r in rows:
                 w.writerow(r)
-    except Exception:
-        st.session_state.save_ok = False
-
+        return True
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not save to a file. Your change is NOT saved.")
+        return False
 
 # ------------------------------------------------------------ who are you?
 def make_slug(name):
@@ -1506,30 +1855,35 @@ def hash_pin(pin, salt):
     return hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"), str(salt).encode("utf-8"), 60000).hex()
 
 
-def read_pin_record(slug):
+def read_pin_record(slug_):
+    if supa_on():
+        rec = db_load(slug_, "pin")  # raises if the read failed
+        if isinstance(rec, dict) and rec.get("hash") and rec.get("salt"):
+            return rec
+        return None
     try:
-        if os.path.exists(pin_path(slug)):
-            with open(pin_path(slug), "r", encoding="utf-8") as f:
+        if os.path.exists(pin_path(slug_)):
+            with open(pin_path(slug_), "r", encoding="utf-8") as f:
                 rec = json.load(f)
             if isinstance(rec, dict) and rec.get("hash") and rec.get("salt"):
                 return rec
     except Exception:
         pass
-    return st.session_state.get("pin_mem", {}).get(slug)
+    return st.session_state.get("pin_mem", {}).get(slug_)
 
-
-def write_pin_record(slug, rec):
+def write_pin_record(slug_, rec):
+    if supa_on():
+        db_save(slug_, "pin", rec)  # raises on failure; callers decide
+        return
     try:
-        with open(pin_path(slug), "w", encoding="utf-8") as f:
+        with open(pin_path(slug_), "w", encoding="utf-8") as f:
             json.dump(rec, f)
         return
     except Exception:
         pass
-    # could not write a file here (for example read-only disk): keep it for this session only
     mem = st.session_state.get("pin_mem", {})
-    mem[slug] = rec
+    mem[slug_] = rec
     st.session_state.pin_mem = mem
-
 
 def choose_user(name):
     name = clean_name(name)
@@ -1625,6 +1979,10 @@ def admin_stats():
 
 if st.session_state.get("admin_mode") and not st.session_state.user:
     st.title("🔒 Admin")
+    if not ADMIN_PIN:
+        st.error("Admin is off. Set admin_pin in Streamlit Secrets to turn it on.")
+        st.button("← Back", key="admin_back_off", on_click=lambda: st.session_state.update(admin_mode=""))
+        st.stop()
     if st.session_state.admin_mode == "ask":
         lock_path = os.path.join(BASE_DIR, "diet_adminlock.json")
         lk = {"fails": 0, "until": 0}
@@ -1659,11 +2017,23 @@ if st.session_state.get("admin_mode") and not st.session_state.user:
         st.button("← Back", key="admin_back", on_click=lambda: st.session_state.update(admin_mode=""))
         st.stop()
     # ---- the admin view: read only
-    arows = admin_stats()
-    st.metric("Registered users", len(arows))
-    st.caption("Read only. Shows who has files on this server. On the free cloud, files are wiped on restart.")
-    if arows:
-        st.dataframe(pd.DataFrame(arows), use_container_width=True, hide_index=True)
+    if supa_on():
+        if st.session_state.get("save_ok", True):
+            st.success("Online saving is ON (Supabase).")
+        else:
+            st.error("Online saving is ON, but the last save failed: %s" % st.session_state.get("supa_err", "unknown error"))
+        st.caption("Data is saved in your own free Supabase database. It stays after the app sleeps.")
+        if _supa_ping():
+            st.caption("Database check: reachable.")
+        else:
+            st.caption("Database check: NOT reachable right now.")
+    else:
+        st.warning("Local files only (local_mode). Data on this server is wiped when it restarts.")
+        arows = admin_stats()
+        st.metric("Registered users", len(arows))
+        st.caption("Read only. Shows who has files on this server.")
+        if arows:
+            st.dataframe(pd.DataFrame(arows), use_container_width=True, hide_index=True)
     st.button("Close admin", key="admin_close", on_click=lambda: st.session_state.update(admin_mode=""))
     st.stop()
 
@@ -1676,6 +2046,17 @@ if not st.session_state.user:
 
 if not st.session_state.user:
     st.title("👋 " + APP_NAME)
+    if not invite_ok():
+        st.write("MuscleUp is invite only. Type your invite code to start.")
+        typed_key = st.text_input("Invite code", max_chars=30, key="invite_in")
+        if st.button("Continue", use_container_width=True, type="primary", key="invite_go"):
+            if typed_key.strip() in INVITE_CODES:
+                st.session_state.invite_ok = True
+                st.session_state.invite_pending = typed_key.strip()
+                rerun_app()
+            else:
+                st.error("Wrong invite code. Ask your friend for one.")
+        st.stop()
     aname = st.session_state.auth_name
     if not aname:
         # ---- step 1: type your name
@@ -1692,7 +2073,12 @@ if not st.session_state.user:
         st.stop()
     # ---- step 2: PIN
     aslug = make_slug(aname)
-    rec = read_pin_record(aslug)
+    try:
+        rec = read_pin_record(aslug)
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not check your PIN online. Please refresh and try again.")
+        st.stop()
     st.subheader("Hi, %s" % aname)
     if rec is None:
         st.write("Make a 4-digit PIN. You will use it to open your data.")
@@ -1705,7 +2091,19 @@ if not st.session_state.user:
                 st.error("The two PINs are not the same.")
             else:
                 salt = os.urandom(8).hex()
-                write_pin_record(aslug, {"salt": salt, "hash": hash_pin(p1, salt), "fails": 0, "locked_until": 0, "name": aname})
+                new_rec = {"salt": salt, "hash": hash_pin(p1, salt), "fails": 0, "locked_until": 0, "name": aname}
+                if supa_on():
+                    try:
+                        created = db_create(aslug, "pin", new_rec)
+                    except Exception as e:
+                        _supa_note_fail(e)
+                        st.error("Could not save your PIN online. Please try again.")
+                        st.stop()
+                    if not created:
+                        st.error("This name already has a PIN. Please type your PIN to open it.")
+                        st.stop()
+                else:
+                    write_pin_record(aslug, new_rec)
                 choose_user(aname)
                 rerun_app()
         st.caption("Remember this PIN. If you forget it, your data cannot be opened.")
@@ -1721,7 +2119,10 @@ if not st.session_state.user:
                 if ok:
                     rec["fails"] = 0
                     rec["locked_until"] = 0
-                    write_pin_record(aslug, rec)
+                    try:
+                        write_pin_record(aslug, rec)
+                    except Exception as e:
+                        _supa_note_fail(e)
                     choose_user(aname)
                     rerun_app()
                 else:
@@ -1729,7 +2130,10 @@ if not st.session_state.user:
                     if rec["fails"] >= PIN_MAX_FAILS:
                         rec["fails"] = 0
                         rec["locked_until"] = now_ts + PIN_LOCK_MINUTES * 60
-                    write_pin_record(aslug, rec)
+                    try:
+                        write_pin_record(aslug, rec)
+                    except Exception as e:
+                        _supa_note_fail(e)
                     st.error("Name or PIN is wrong.")
     st.button("← Use a different name", key="pin_back", on_click=forget_name, use_container_width=True)
     st.stop()
@@ -1745,13 +2149,19 @@ MEASURE_FILE = os.path.join(BASE_DIR, "diet_measure_%s.csv" % slug)
 RATING_FILE = os.path.join(BASE_DIR, "diet_rating_%s.csv" % slug)
 
 if st.session_state.loaded_slug != slug:
-    st.session_state.weights = load_weights()
-    st.session_state.profile = load_profile()
-    st.session_state.log = load_log()
-    st.session_state.workout = load_workout()
-    st.session_state.water = load_water()
-    st.session_state.measure = load_measure()
-    st.session_state.ratings = load_rating()
+    st.session_state.pop("profile_missing", None)
+    try:
+        st.session_state.weights = load_weights()
+        st.session_state.profile = load_profile()
+        st.session_state.log = load_log()
+        st.session_state.workout = load_workout()
+        st.session_state.water = load_water()
+        st.session_state.measure = load_measure()
+        st.session_state.ratings = load_rating()
+    except Exception as e:
+        _supa_note_fail(e)
+        st.error("Could not load your saved data. Please refresh and try again.")
+        st.stop()
     st.session_state.celebrated = False
     st.session_state.guide_started = False
     st.session_state.guide_idx = 0
@@ -1759,10 +2169,50 @@ if st.session_state.loaded_slug != slug:
     st.session_state.loaded_slug = slug
     st.session_state.save_ok = True
     st.session_state.page = "Home"
-    # create the profile file on first use
-    if not os.path.exists(PROFILE_FILE):
+    # first use: create the profile only when we know it is truly missing
+    if supa_on():
+        if st.session_state.pop("profile_missing", False):
+            save_profile(st.session_state.profile)
+    elif not os.path.exists(PROFILE_FILE):
         save_profile(st.session_state.profile)
 # ------------------------------------------------------------------- numbers
+
+
+# Protein comes from a reference weight that depends on the body type, then
+# 1.2x to 1.6x of it. Fat mass does not need protein, so a heavier build is
+# measured against the goal weight, a lean build against today's weight.
+BODY_TYPES = ["Lean build", "Average build", "Heavier build"]
+DEFAULT_BODY_TYPE = "Heavier build"
+
+
+def body_type(prof):
+    bt = str(prof.get("body_type", "") or "").strip()
+    return bt if bt in BODY_TYPES else DEFAULT_BODY_TYPE
+
+
+def protein_reference_weight(prof):
+    """The weight the protein target is worked out from."""
+    try:
+        cw = float(prof.get("weight", 0) or 0)
+        gw = float(prof.get("target_weight", 0) or 0)
+    except Exception:
+        return 0.0
+    if gw <= 0:
+        return cw
+    bt = body_type(prof)
+    if bt == "Lean build":
+        return cw
+    if bt == "Average build":
+        return (cw + gw) / 2.0
+    return gw
+
+
+def protein_range(prof):
+    """(target, max) protein in grams: 1.2x and 1.6x of the reference weight."""
+    ref = protein_reference_weight(prof)
+    if ref <= 0:
+        return 0.0, 0.0
+    return round(ref * 1.2), round(ref * 1.6)
 
 
 def calc(prof):
@@ -1772,9 +2222,8 @@ def calc(prof):
     bmr = base + 5 if prof["gender"] == "Male" else base - 161
     tdee = bmr * ACTIVITY[prof["activity"]]
     target = max(1200.0, tdee + GOALS[prof["goal"]])
-    protein = w * GOAL_PROTEIN[prof["goal"]]
+    protein = protein_range(prof)[0]
     return bmi, bmr, tdee, target, protein
-
 
 def bmi_label(b):
     if b < 18.5:
@@ -1878,8 +2327,10 @@ def goal_status(profile):
 def add_water(n):
     t = today_str()
     cur = st.session_state.water.get(t, 0)
-    st.session_state.water[t] = max(0, min(50, cur + n))
-    save_water(st.session_state.water)
+    new_w = dict(st.session_state.water)
+    new_w[t] = max(0, min(50, cur + n))
+    if save_water(new_w):
+        st.session_state.water = new_w
 
 
 def streak_days():
@@ -1893,6 +2344,178 @@ def streak_days():
         n += 1
         day = day - timedelta(days=1)
     return n
+
+
+# ------------------------------------------------------------------ XP + levels
+# XP is worked out from what is already saved (food, workout, water, weight),
+# so there is no extra counter to store and it can never disagree with the logs.
+XP_FOOD_DAY = 20      # any food logged that day
+XP_MUSCLE = 20        # for each muscle group trained that day
+XP_PROTEIN_DAY = 20   # reached the protein target that day
+XP_WATER_DAY = 10     # reached the water target that day
+XP_WEIGHT_DAY = 5     # weight logged that day
+XP_STREAK_BONUS = 10  # per day of the current streak
+
+# (XP needed, level name). The last one is the top level.
+LEVELS = [
+    (0, "Rookie"),
+    (100, "Starter"),
+    (250, "Mover"),
+    (450, "Regular"),
+    (700, "Grinder"),
+    (1000, "Strong"),
+    (1400, "Athlete"),
+    (1900, "Beast"),
+    (2500, "Machine"),
+    (3200, "Champion"),
+    (4000, "Legend"),
+    (5000, "Titan"),
+]
+
+
+# Which muscle group an exercise belongs to. Taken from the app's own split
+# first, then from the exercise's cardio flag, then from words in the name.
+MUSCLE_WORDS = [
+    ("Chest", ("chest", "bench", "fly", "push-up", "pushup", "push up", "pec")),
+    ("Back", ("back", "row", "pulldown", "pull-down", "pull-up", "pullup", "pull up", "lat", "deadlift", "shrug")),
+    ("Shoulders", ("shoulder", "delt", "lateral raise", "front raise", "overhead press", "military press")),
+    ("Biceps", ("bicep", "curl", "chin-up", "chinup")),
+    ("Triceps", ("tricep", "skull", "pushdown", "dip", "close-grip", "close grip")),
+    ("Legs", ("squat", "leg", "calf", "calves", "lunge", "hip thrust", "hamstring", "quad", "glute")),
+    ("Cardio", ("run", "jog", "walk", "cycle", "bike", "treadmill", "elliptical", "jump rope", "skipping", "swim", "cardio")),
+]
+
+
+def exercise_muscle_map():
+    """Exercise name (lower case) -> muscle group, from the app's own split."""
+    out = {}
+    try:
+        for grp, items in SPLIT:
+            for nm, _kind in items:
+                out[str(nm).strip().lower()] = grp
+    except Exception:
+        pass
+    try:
+        for grp, items in NOGYM.items():
+            for it in items:
+                nm = it[0] if isinstance(it, (list, tuple)) else it
+                out.setdefault(str(nm).strip().lower(), grp)
+    except Exception:
+        pass
+    return out
+
+
+EX_MUSCLE = exercise_muscle_map()
+
+
+def exercise_muscle(name):
+    """The muscle group for one logged exercise. Never raises, never empty."""
+    nm = str(name or "").strip()
+    low = nm.lower()
+    if not low:
+        return "Other"
+    if low in EX_MUSCLE:
+        return EX_MUSCLE[low]
+    try:
+        info = EXERCISES.get(nm) or EXERCISES.get(low)
+        if isinstance(info, dict) and info.get("cardio"):
+            return "Cardio"
+    except Exception:
+        pass
+    for grp, words in MUSCLE_WORDS:
+        for w in words:
+            if w in low:
+                return grp
+    return "Other"
+
+
+def day_muscles(rows):
+    """The muscle groups trained in a day's workout rows."""
+    out = set()
+    for r in rows:
+        try:
+            out.add(exercise_muscle(r.get("exercise")))
+        except Exception:
+            pass
+    out.discard("")
+    return out
+
+
+def xp_breakdown():
+    """(total XP, XP earned today, today's lines). Reads only what is saved."""
+    prot_by_day = {}
+    for r in st.session_state.log:
+        d = str(r.get("date", "") or "")
+        if d:
+            try:
+                prot_by_day[d] = prot_by_day.get(d, 0.0) + float(r.get("protein", 0) or 0)
+            except Exception:
+                prot_by_day.setdefault(d, 0.0)
+    food_days = set(prot_by_day.keys())
+    wo_by_day = {}
+    for r in st.session_state.workout:
+        d = str(r.get("date", "") or "")
+        if d:
+            wo_by_day.setdefault(d, []).append(r)
+    wt_days = set(str(r.get("date", "") or "") for r in st.session_state.weights)
+    water = st.session_state.water or {}
+    try:
+        target_g = float(ptarget)
+    except Exception:
+        target_g = 0.0
+    today = today_str()
+    total = 0
+    today_xp = 0
+    today_parts = []
+    for d in sorted(food_days | set(wo_by_day.keys()) | wt_days | set(water.keys())):
+        if not d:
+            continue
+        x = 0
+        parts = []
+        if d in food_days:
+            x += XP_FOOD_DAY
+            parts.append("Food logged: %d XP" % XP_FOOD_DAY)
+        muscles = day_muscles(wo_by_day.get(d, []))
+        if muscles:
+            m_xp = XP_MUSCLE * len(muscles)
+            x += m_xp
+            parts.append("Workout: %d muscle%s = %d XP" % (len(muscles), "" if len(muscles) == 1 else "s", m_xp))
+        if target_g > 0 and prot_by_day.get(d, 0.0) >= target_g:
+            x += XP_PROTEIN_DAY
+            parts.append("Protein target hit: %d XP" % XP_PROTEIN_DAY)
+        try:
+            if float(water.get(d, 0) or 0) >= WATER_TARGET:
+                x += XP_WATER_DAY
+                parts.append("Water target hit: %d XP" % XP_WATER_DAY)
+        except Exception:
+            pass
+        if d in wt_days:
+            x += XP_WEIGHT_DAY
+            parts.append("Weight logged: %d XP" % XP_WEIGHT_DAY)
+        total += x
+        if d == today:
+            today_xp = x
+            today_parts = parts
+    try:
+        total += XP_STREAK_BONUS * streak_days()
+    except Exception:
+        pass
+    return total, today_xp, today_parts
+
+
+def level_info(xp):
+    """(level number, level name, progress 0-1, XP to next level, next level number)."""
+    idx = 0
+    for i, (need, name) in enumerate(LEVELS):
+        if xp >= need:
+            idx = i
+    need, name = LEVELS[idx]
+    if idx + 1 < len(LEVELS):
+        nxt_need, _ = LEVELS[idx + 1]
+        span = float(nxt_need - need)
+        frac = (xp - need) / span if span > 0 else 1.0
+        return idx + 1, name, max(0.0, min(1.0, frac)), max(0, nxt_need - xp), idx + 2
+    return idx + 1, name, 1.0, 0, idx + 1
 
 
 def go(page):
@@ -1927,6 +2550,7 @@ if not st.session_state.save_ok:
 
 prof = st.session_state.profile
 bmi, bmr, tdee, target, ptarget = calc(prof)
+pmax = protein_range(prof)[1]
 rows = today_rows()
 eaten = sum(r["kcal"] for r in rows)
 peaten = sum(r["protein"] for r in rows)
@@ -1972,6 +2596,32 @@ if page == "Home":
     else:
         st.subheader("🔥 No streak yet")
         st.caption("Log food or a workout today to start your streak.")
+    xp_total, xp_today, xp_parts = xp_breakdown()
+    lvl_no, lvl_name, lvl_frac, xp_to_next, next_lvl = level_info(xp_total)
+    st.subheader("⭐ Level %d - %s" % (lvl_no, lvl_name))
+    st.progress(lvl_frac)
+    if xp_to_next > 0:
+        st.caption("%d XP in total. %d XP more for Level %d." % (xp_total, xp_to_next, next_lvl))
+    else:
+        st.caption("%d XP in total. Top level reached!" % xp_total)
+    if xp_today > 0:
+        st.caption("Today you earned %d XP." % xp_today)
+        for _line in xp_parts:
+            st.caption("· " + _line)
+    else:
+        st.caption("Log food or a workout today to earn XP.")
+    if lvl_no > int(st.session_state.get("xp_level_seen", lvl_no)):
+        st.success("🎉 LEVEL UP! You are now Level %d - %s." % (lvl_no, lvl_name))
+        try:
+            st.balloons()
+        except Exception:
+            pass
+    st.session_state.xp_level_seen = lvl_no
+    with st.expander("ℹ️ How XP works"):
+        st.write("You earn XP for logging food, water and weight, for every muscle group you "
+                 "train, and for reaching your protein and water targets. Keep your streak alive "
+                 "for bonus XP.")
+    st.write("")
     glasses = st.session_state.water.get(today_str(), 0)
     st.subheader("💧 Water: %d/%d glasses" % (glasses, WATER_TARGET))
     st.progress(min(1.0, glasses / float(WATER_TARGET)))
@@ -2053,16 +2703,18 @@ elif page == "Add Food":
                                "These numbers are an AI estimate - check the grams.")
                     st.subheader("%d calories, %.1f g protein" % (sum(c["Calories"] for c in calc), sum(c["Protein (g)"] for c in calc)))
                     if st.button("✅ Add to log", use_container_width=True, key="photo_add"):
+                        new_rows = list(st.session_state.log)
                         for c in calc:
-                            new_id = max([r["id"] for r in st.session_state.log] + [0]) + 1
-                            st.session_state.log.append({
+                            new_id = max([r["id"] for r in new_rows] + [0]) + 1
+                            new_rows.append({
                                 "id": new_id, "date": today_str(), "time": now_local().strftime("%H:%M"),
                                 "food": c["Food"], "qty": float(c["Grams"]), "unit": "grams",
                                 "kcal": float(c["Calories"]), "protein": float(c["Protein (g)"]),
                             })
-                        save_log(st.session_state.log)
-                        st.session_state.photo_rows = []
-                        st.success("Added %d item%s to your day." % (len(calc), "" if len(calc) == 1 else "s"))
+                        if save_log(new_rows):
+                            st.session_state.log = new_rows
+                            st.session_state.photo_rows = []
+                            st.success("Added %d item%s to your day." % (len(calc), "" if len(calc) == 1 else "s"))
                 else:
                     st.caption("Nothing is ticked. Tick Keep for the foods you ate.")
                 if st.button("Clear", key="photo_clear"):
@@ -2140,7 +2792,8 @@ elif page == "Add Food":
                 st.error("Quantity must be more than 0.")
             else:
                 new_id = max([r["id"] for r in st.session_state.log] + [0]) + 1
-                st.session_state.log.append(
+                new_rows = list(st.session_state.log)
+                new_rows.append(
                     {
                         "id": new_id,
                         "date": today_str(),
@@ -2152,8 +2805,9 @@ elif page == "Add Food":
                         "protein": round(prot, 1),
                     }
                 )
-                save_log(st.session_state.log)
-                st.success("Added: %s" % food_name)
+                if save_log(new_rows):
+                    st.session_state.log = new_rows
+                    st.success("Added: %s" % food_name)
     st.write("")
     st.caption("Today so far: %d calories, %d g protein" % (round(eaten), round(peaten)))
     st.caption("Food data: Open Food Facts (ODbL, openfoodfacts.org), USDA FoodData Central (public domain), IFCT 2017 (ICMR-National Institute of Nutrition).")
@@ -2185,22 +2839,25 @@ elif page == "My Day":
         st.subheader("Remove food")
         if st.button("↩️ Undo last item", use_container_width=True):
             last_id = rows[-1]["id"]
-            st.session_state.log = [r for r in st.session_state.log if r["id"] != last_id]
-            save_log(st.session_state.log)
-            st.success("Removed the last item.")
-            st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
+            new_rows = [r for r in st.session_state.log if r["id"] != last_id]
+            if save_log(new_rows):
+                st.session_state.log = new_rows
+                st.success("Removed the last item.")
+                st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
         labels = {r["id"]: "%s  %s  (%s %g %s, %d cal)" % (r["time"], r["food"], "", r["qty"], r["unit"], round(r["kcal"])) for r in rows}
         pick = st.selectbox("Or choose one to delete", list(labels.keys()), format_func=lambda i: labels[i])
         if st.button("🗑️ Delete this item", use_container_width=True):
-            st.session_state.log = [r for r in st.session_state.log if r["id"] != pick]
-            save_log(st.session_state.log)
-            st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
+            new_rows = [r for r in st.session_state.log if r["id"] != pick]
+            if save_log(new_rows):
+                st.session_state.log = new_rows
+                st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
         with st.expander("Clear the whole day"):
             if st.button("Delete everything from today", use_container_width=True):
                 t = today_str()
-                st.session_state.log = [r for r in st.session_state.log if r["date"] != t]
-                save_log(st.session_state.log)
-                st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
+                new_rows = [r for r in st.session_state.log if r["date"] != t]
+                if save_log(new_rows):
+                    st.session_state.log = new_rows
+                    st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
 
 # ---------------------------------------------------------------- WORKOUT
 elif page == "Workout":
@@ -2219,18 +2876,20 @@ elif page == "Workout":
 
     def save_entry(name, sets_n, reps_n, weight_n):
         new_id = max([r["id"] for r in st.session_state.workout] + [0]) + 1
-        st.session_state.workout.append(
-            {
-                "id": new_id,
-                "date": today_str(),
-                "time": now_local().strftime("%H:%M"),
-                "exercise": name,
-                "sets": int(sets_n),
-                "reps": int(reps_n),
-                "weight": float(weight_n),
-            }
-        )
-        save_workout(st.session_state.workout)
+        entry = {
+            "id": new_id,
+            "date": today_str(),
+            "time": now_local().strftime("%H:%M"),
+            "exercise": name,
+            "sets": int(sets_n),
+            "reps": int(reps_n),
+            "weight": float(weight_n),
+        }
+        new_rows = list(st.session_state.workout) + [entry]
+        if not save_workout(new_rows):
+            return False
+        st.session_state.workout = new_rows
+        return True
 
     def rerun_now():
         st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
@@ -2328,10 +2987,11 @@ elif page == "Workout":
                 if rc3.button("🥵 Too hard", key="rate_hard", use_container_width=True):
                     chosen_rating = "Too hard"
                 if chosen_rating:
-                    st.session_state.ratings = [r for r in st.session_state.ratings if not (r["date"] == today_str() and r["groups"] == grp_key)]
-                    st.session_state.ratings.append({"date": today_str(), "rating": chosen_rating, "groups": grp_key})
-                    save_rating(st.session_state.ratings)
-                    current = chosen_rating
+                    new_r = [r for r in st.session_state.ratings if not (r["date"] == today_str() and r["groups"] == grp_key)]
+                    new_r.append({"date": today_str(), "rating": chosen_rating, "groups": grp_key})
+                    if save_rating(new_r):
+                        st.session_state.ratings = new_r
+                        current = chosen_rating
                 if current == "Too hard":
                     st.info("Thanks! Got it. Next time I will keep your weights the same for these muscles.")
                 elif current == "Easy":
@@ -2387,10 +3047,12 @@ elif page == "Workout":
                 show_timer("😮‍💨 Rest timer (press Start after your set)", 60, [30, 60, 90, 120])
             b1, b2 = st.columns(2)
             if b1.button("✅ Done - next", use_container_width=True, type="primary", key="g_done_" + k):
+                _ok = True
                 if g_reps > 0 and g_sets > 0:
-                    save_entry(nm, g_sets, g_reps, g_wt)
-                st.session_state.guide_idx = idx + 1
-                rerun_now()
+                    _ok = save_entry(nm, g_sets, g_reps, g_wt)
+                if _ok:
+                    st.session_state.guide_idx = idx + 1
+                    rerun_now()
             if b2.button("⏭️ Skip", use_container_width=True, key="g_skip_" + k):
                 st.session_state.guide_idx = idx + 1
                 rerun_now()
@@ -2429,9 +3091,9 @@ elif page == "Workout":
                 reps = c2.number_input("Reps in each set", min_value=1, max_value=500, value=10, step=1, key="wo_reps")
                 wt = st.number_input("Weight in kg (0 = body weight)", min_value=0.0, max_value=500.0, value=0.0, step=2.5, key="wo_wt")
             if st.button("✅ Add to today's workout", use_container_width=True):
-                save_entry(ex_name, sets, reps, wt)
-                st.success("Added: %s" % ex_name)
-                rerun_now()
+                if save_entry(ex_name, sets, reps, wt):
+                    st.success("Added: %s" % ex_name)
+                    rerun_now()
 
     # ---------- today's table
     st.subheader("Today's workout log")
@@ -2455,15 +3117,17 @@ elif page == "Workout":
         st.caption("%d exercises, %d sets in total" % (len(wrows), total_sets))
         if st.button("↩️ Undo last exercise", use_container_width=True):
             last_id = wrows[-1]["id"]
-            st.session_state.workout = [r for r in st.session_state.workout if r["id"] != last_id]
-            save_workout(st.session_state.workout)
-            rerun_now()
+            new_rows = [r for r in st.session_state.workout if r["id"] != last_id]
+            if save_workout(new_rows):
+                st.session_state.workout = new_rows
+                rerun_now()
         wlabels = {r["id"]: "%s  %s" % (r["time"], r["exercise"]) for r in wrows}
         wpick = st.selectbox("Or choose one to delete", list(wlabels.keys()), format_func=lambda i: wlabels[i], key="wo_del")
         if st.button("🗑️ Delete this exercise", use_container_width=True):
-            st.session_state.workout = [r for r in st.session_state.workout if r["id"] != wpick]
-            save_workout(st.session_state.workout)
-            rerun_now()
+            new_rows = [r for r in st.session_state.workout if r["id"] != wpick]
+            if save_workout(new_rows):
+                st.session_state.workout = new_rows
+                rerun_now()
 
     # ---------- weekly plan
     st.divider()
@@ -2570,12 +3234,20 @@ elif page == "Progress":
         rows_w = [r for r in st.session_state.weights if r["date"] != key]
         rows_w.append({"date": key, "weight": round(float(wval), 1)})
         rows_w.sort(key=lambda r: r["date"])
-        st.session_state.weights = rows_w
-        save_weights(rows_w)
-        if key == today_str():
-            st.session_state.profile["weight"] = round(float(wval), 1)
-            save_profile(st.session_state.profile)
-        st.success("Weight saved for %s" % key)
+        ok_w = save_weights(rows_w)
+        if ok_w:
+            st.session_state.weights = rows_w
+        ok_p = True
+        if ok_w and key == today_str():
+            newp = dict(st.session_state.profile)
+            newp["weight"] = round(float(wval), 1)
+            ok_p = save_profile(newp)
+            if ok_p:
+                st.session_state.profile = newp
+        if ok_w and ok_p:
+            st.success("Weight saved for %s" % key)
+        elif ok_w and not ok_p:
+            st.warning("Weight saved for %s, but your profile weight did NOT save. Press Save weight again." % key)
     ws = sorted(st.session_state.weights, key=lambda r: r["date"])
     if not ws:
         st.info("No weight saved yet. Add your weight above.")
@@ -2594,9 +3266,10 @@ elif page == "Progress":
         with st.expander("All weights"):
             st.dataframe(pd.DataFrame(ws[::-1]), use_container_width=True, hide_index=True)
         if st.button("↩️ Delete latest weight", use_container_width=True):
-            st.session_state.weights = ws[:-1]
-            save_weights(st.session_state.weights)
-            st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
+            new_w = ws[:-1]
+            if save_weights(new_w):
+                st.session_state.weights = new_w
+                st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
 
     st.divider()
     st.subheader("📏 Body measurements (cm)")
@@ -2614,9 +3287,9 @@ elif page == "Progress":
             rows_m = [r for r in st.session_state.measure if r["date"] != mk]
             rows_m.append({"date": mk, "chest": float(m_chest), "waist": float(m_waist), "arms": float(m_arms)})
             rows_m.sort(key=lambda r: r["date"])
-            st.session_state.measure = rows_m
-            save_measure(rows_m)
-            st.success("Saved measurements for %s" % mk)
+            if save_measure(rows_m):
+                st.session_state.measure = rows_m
+                st.success("Saved measurements for %s" % mk)
     ms = sorted(st.session_state.measure, key=lambda r: r["date"])
     if not ms:
         st.info("No measurements saved yet.")
@@ -2643,32 +3316,52 @@ else:
     weight = c4.number_input("Weight (kg)", min_value=25.0, max_value=250.0, value=float(prof["weight"]), step=0.5)
     tw_default = float(prof.get("target_weight", 0) or 0)
     tweight = st.number_input("Target weight in kg (0 = no target)", min_value=0.0, max_value=250.0, value=tw_default, step=0.5)
+    bt_now = body_type(prof)
+    body_pick = st.selectbox("Body type", BODY_TYPES, index=BODY_TYPES.index(bt_now))
+    st.caption("Lean build: protein from your weight now. Average build: halfway to your goal "
+               "weight. Heavier build: protein from your goal weight.")
     act_list = list(ACTIVITY.keys())
     activity = st.selectbox("How active are you?", act_list, index=act_list.index(prof["activity"]))
     goal_list = list(GOALS.keys())
     goal = st.selectbox("Your goal", goal_list, index=goal_list.index(prof["goal"]))
     if st.button("💾 Save profile", use_container_width=True):
-        st.session_state.profile = {
+        newp = {
             "age": int(age),
             "gender": gender,
             "height": int(height),
             "weight": float(weight),
             "activity": activity,
             "goal": goal,
+            "body_type": body_pick,
             "target_weight": float(tweight),
             "start_weight": float(prof.get("start_weight", 0) or 0),
         }
-        newp = st.session_state.profile
         if float(tweight) != float(prof.get("target_weight", 0) or 0) or newp["start_weight"] <= 0:
             newp["start_weight"] = float(weight)  # goal starts from the weight you have now
-        if abs(float(weight) - float(prof["weight"])) > 0.001:
+        weight_changed = abs(float(weight) - float(prof["weight"])) > 0.001
+        new_weights = None
+        if weight_changed:
             todayk = today_str()
-            st.session_state.weights = [r for r in st.session_state.weights if r["date"] != todayk] + [{"date": todayk, "weight": round(float(weight), 1)}]
-            st.session_state.weights.sort(key=lambda r: r["date"])
-            save_weights(st.session_state.weights)
-        save_profile(st.session_state.profile)
-        st.success("Saved!")
-        st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
+            new_weights = [r for r in st.session_state.weights if r["date"] != todayk] + [{"date": todayk, "weight": round(float(weight), 1)}]
+            new_weights.sort(key=lambda r: r["date"])
+        ok_w = True
+        if weight_changed:
+            ok_w = save_weights(new_weights)
+        ok_p = save_profile(newp)
+        # change the screen only for what really saved
+        if ok_w and weight_changed:
+            st.session_state.weights = new_weights
+        if ok_p:
+            st.session_state.profile = newp
+        if ok_w and ok_p:
+            st.success("Saved!")
+            st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
+        elif ok_p and not ok_w:
+            st.warning("Profile saved, but the new weight entry did NOT save. Add it again in Progress.")
+        elif ok_w and not ok_p:
+            st.warning("Weight entry saved, but the profile did NOT save. Press Save profile again.")
+        else:
+            st.error("Nothing was saved. Please try again.")
     st.divider()
     st.subheader("Your numbers")
     c5, c6 = st.columns(2)
@@ -2676,6 +3369,8 @@ else:
     c6.metric("🔥 BMR", "%d cal" % round(bmr))
     c7, c8 = st.columns(2)
     c7.metric("🎯 Daily calories", "%d" % round(target))
-    c8.metric("💪 Daily protein", "%d g" % round(ptarget))
+    c8.metric("💪 Daily protein", "%d g" % round(ptarget), "max %d g" % round(pmax), delta_color="off")
+    st.caption("Protein: %d g target, %d g max. That is 1.2x to 1.6x of %g kg, from your %s."
+               % (round(ptarget), round(pmax), protein_reference_weight(prof), body_type(prof).lower()))
     st.button("🔄 Not you? Switch user", key="switch_profile", on_click=switch_user, use_container_width=True)
     st.caption("BMR = calories your body burns at rest. Daily calories = BMR x activity, then goal added or removed. These are estimates.")
