@@ -1,0 +1,43 @@
+name: keep-muscleup-awake
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"
+  workflow_dispatch:
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Open the app like a real visitor
+        run: |
+          cat > wake.py <<'PY'
+          import time
+          from playwright.sync_api import sync_playwright
+
+          URL = "https://muscleup.streamlit.app/"
+
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              pg = b.new_page()
+              pg.goto(URL, wait_until="domcontentloaded", timeout=90000)
+              time.sleep(5)
+              # If the app is asleep, Streamlit shows a wake-up button.
+              for text in ["get this app back up", "Yes, get this app back up!"]:
+                  try:
+                      btn = pg.get_by_text(text, exact=False).first
+                      if btn.is_visible():
+                          btn.click()
+                          break
+                  except Exception:
+                      pass
+              time.sleep(90)
+              b.close()
+          PY
+          python wake.py
