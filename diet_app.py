@@ -1,4 +1,4 @@
-# diet_app.py  (version 39)  - run with:  streamlit run diet_app.py
+# diet_app.py  (version 45)  - run with:  streamlit run diet_app.py
 # 6 pages: Home, Add Food, My Day, Progress, Workout, Profile. 
 import csv
 import glob
@@ -148,7 +148,324 @@ def invite_ok():
 APP_NAME = "MuscleUp"   # <- change the app name here (one place only)
 LOGO_FILE = "logo.png"  # put logo.png in the same folder as this file
 
+def stat_card(label, value, sub=None, pct=None, container=None, show_ring=True):
+    """Rounded stat card with an optional progress ring."""
+    def _num(s):
+        m = re.search(r"-?\d+(?:\.\d+)?", str(s))
+        return float(m.group(0)) if m else None
+    if pct is None and sub:
+        mt = re.match(r"^(?:of|target|max)\s+(-?\d+(?:\.\d+)?)", str(sub))
+        if mt:
+            t = float(mt.group(1))
+            v = _num(value)
+            if v is not None and t > 0:
+                pct = v / t
+    ring = ""
+    if show_ring and pct is not None:
+        try:
+            p = max(0.0, min(1.0, float(pct)))
+        except Exception:
+            p = 0.0
+        ring = ("<div class='mu-ring' style='background:conic-gradient(#22c55e %.1fdeg,"
+                "rgba(255,255,255,.07) 0)'><span>%d%%</span></div>" % (360.0 * p, round(p * 100)))
+    html = ("<div class='mu-card'>" + ring +
+            "<div class='mu-lbl'>%s</div><div class='mu-val'>%s</div>" % (label, value) +
+            ("<div class='mu-sub'>%s</div>" % sub if sub else "") + "</div>")
+    (container or st).markdown(html, unsafe_allow_html=True)
+
+
+def mu_hero(greeting, date_line, quote):
+    st.markdown(
+        "<div class='mu-hero'><div class='mu-kick'>Today</div>"
+        "<div class='mu-hello'>%s</div>"
+        "<div class='mu-date'>%s</div></div>" % (greeting, date_line),
+        unsafe_allow_html=True,
+    )
+
+
+_BANDS = {
+    "Add Food": ("b1", "center 42%", "Search, pick a portion, log it"),
+    "My Day": ("b2", "center 55%", "Everything you ate today"),
+    "Workout": ("b1", "72% 45%", "Today's training"),
+    "Progress": ("b2", "28% 45%", "Your numbers over time"),
+    "Profile": ("b1", "center 62%", "Your details and targets"),
+}
+
+
+def mu_band(title, sub=""):
+    cls, pos, dsub = _BANDS.get(title, ("b1", "center", ""))
+    sub = sub or dsub
+    st.markdown(
+        "<div class='mu-band %s' style='background-position:%s'>"
+        "<div class='mu-bt'>%s</div>%s</div>"
+        % (cls, pos, title, ("<div class='mu-bs'>%s</div>" % sub if sub else "")),
+        unsafe_allow_html=True,
+    )
+
+
+def mu_home_cards(eaten, target, remaining, peaten, ptarget, bmi, bmi_lbl):
+    kc = "%d" % round(eaten)
+    tg = "%d" % round(target)
+    lf = "%d" % (round(remaining) if remaining >= 0 else 0)
+    pr = "%d g" % round(peaten)
+    pt = "%d g" % round(ptarget)
+    bm = "%.1f" % bmi
+    pct = 0.0
+    if target:
+        pct = max(0.0, min(1.0, float(eaten) / float(target)))
+    st.markdown(
+        "<div class='mu-grid2'>"
+        "<div class='mu-card acc-lime'><div class='mu-lbl'>Calories eaten</div>"
+        "<div class='mu-val'>%s</div><div class='mu-hr'></div><div class='mu-sub'>of %s kcal</div>"
+        "<div class='mu-bar'><i style='width:%.1f%%'></i></div></div>"
+        "<div class='mu-card acc-white'><div class='mu-lbl'>Calories left</div>"
+        "<div class='mu-val'>%s</div><div class='mu-hr'></div><div class='mu-sub'>of %s kcal</div></div>"
+        "<div class='mu-card acc-green'><div class='mu-lbl'>Protein</div>"
+        "<div class='mu-val'>%s</div><div class='mu-hr'></div><div class='mu-sub'>of %s</div></div>"
+        "<div class='mu-card acc-white'><div class='mu-lbl'>BMI</div>"
+        "<div class='mu-val'>%s</div><div class='mu-hr'></div><div class='mu-sub'>%s</div></div>"
+        "</div>" % (kc, tg, pct * 100.0, lf, tg, pr, pt, bm, bmi_lbl),
+        unsafe_allow_html=True,
+    )
+
+
+def mu_pill(text):
+    st.markdown("<div class='mu-pill'>%s</div>" % text, unsafe_allow_html=True)
+
+
+def ex_row(idx, name, detail):
+    st.markdown(
+        "<div class='mu-row'><span class='mu-idx'>%02d</span>"
+        "<span class='mu-ex'>%s</span><span class='mu-det'>%s</span></div>" % (idx, name, detail),
+        unsafe_allow_html=True,
+    )
+
+
+def mu_table(df):
+    """Dark, phone-friendly table (replaces st.dataframe)."""
+    try:
+        html = df.to_html(index=False, border=0, escape=True)
+    except Exception:
+        st.text(df.to_string(index=False))
+        return
+    st.markdown("<div class='mu-tbl'>" + html + "</div>", unsafe_allow_html=True)
+
+
 st.set_page_config(page_title=APP_NAME, page_icon="💪", layout="centered")
+
+# ------------------------------------------------------------------- look
+
+def _photo_url(name):
+    """Return a CSS url() for a photo shipped next to diet_app.py, or none."""
+    try:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+        with open(p, "rb") as f:
+            return "url('data:image/jpeg;base64,%s')" % base64.b64encode(f.read()).decode()
+    except Exception:
+        return "none"
+
+
+PHOTO_HOME = _photo_url("photo_home.jpg")
+PHOTO_B1 = _photo_url("photo_band1.jpg")
+PHOTO_B2 = _photo_url("photo_band2.jpg")
+
+MU_CSS = """<style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+:root{ --bg:#0b0f14; --card:#141a22; --card2:#171f29; --line:rgba(255,255,255,.07); --txt:#eef2f7; --muted:#8b96a5; --green:#22c55e; --green2:#16a34a;
+}
+/* strip streamlit chrome */
+#MainMenu, header[data-testid="stHeader"], footer, [data-testid="stToolbar"],
+[data-testid="stDecoration"], [data-testid="stStatusWidget"], .stDeployButton,
+[data-testid="stAppDeployButton"]{display:none !important;}
+html, body, .stApp, [data-testid="stAppViewContainer"], .main{ background:var(--bg) !important; color:var(--txt); font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+}
+*{font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important; -webkit-tap-highlight-color:transparent;}
+[data-testid="stIconMaterial"], [data-testid="stIconMaterial"] *{font-family:'Material Symbols Rounded','Material Icons' !important; font-weight:400 !important; font-style:normal !important; letter-spacing:normal !important; text-transform:none !important; line-height:1 !important;}
+.block-container{padding:14px 16px 120px !important; max-width:560px;}
+[data-testid="stAppViewBlockContainer"]{padding-top:14px !important;}
+[data-testid="stVerticalBlock"]{gap:.55rem;}
+.stApp .block-container h1{font-size:28px !important; text-transform:none !important; color:#eef2f7 !important; font-weight:800 !important; letter-spacing:-0.02em !important; margin:2px 0 6px !important; color:var(--txt);}
+.stApp .block-container h2{font-size:28px !important; font-weight:800 !important; letter-spacing:-0.02em !important; text-transform:none !important; color:#eef2f7 !important; margin:2px 0 8px !important;}
+.stApp .block-container h3{font-size:13px !important; font-weight:700 !important; letter-spacing:.08em !important; text-transform:uppercase !important; color:#8b96a5 !important; margin:1rem 0 .35rem !important;}
+p, .stMarkdown, label{font-size:15px; color:var(--txt);}
+[data-testid="stCaptionContainer"] p, .stCaption p{font-size:13px !important; color:var(--muted) !important;}
+hr{border:0; border-top:1px solid var(--line); margin:.6rem 0;}
+/* top bar */
+.mu-top{display:flex; align-items:center; gap:10px; padding:6px 2px 10px;}
+.mu-top .mu-name{font-size:19px; font-weight:800; letter-spacing:-0.03em; color:var(--txt);}
+.mu-top .mu-streak{margin-left:auto; background:rgba(34,197,94,.10); color:var(--green); border:1px solid rgba(34,197,94,.22); border-radius:999px; padding:5px 11px; font-size:12px; font-weight:600;}
+.mu-brand{display:flex; align-items:center; justify-content:center; gap:10px; margin:18px 0 6px;}
+.mu-brand .mu-name{font-size:26px; font-weight:800; letter-spacing:-0.03em; color:var(--txt);}
+/* hero */
+.mu-hero{margin:2px 0 12px; position:relative; overflow:hidden; border-radius:22px; padding:20px 18px; background:linear-gradient(150deg,#163a27 0%,#101a20 52%,#0c1116 100%); border:1px solid rgba(34,197,94,.20); box-shadow:0 22px 44px -28px rgba(34,197,94,.55);}
+.mu-hero:after{content:""; position:absolute; width:230px; height:230px; right:-80px; top:-100px; border-radius:50%; background:radial-gradient(circle, rgba(34,197,94,.38), transparent 68%);}
+.mu-hero .mu-hello{font-size:26px; font-weight:800; letter-spacing:-0.03em; line-height:1.15; color:#f4f8f5;}
+.mu-hero .mu-quote{margin-top:14px; padding-top:12px; border-top:1px solid rgba(255,255,255,.10); font-size:13px; color:#a9c4b3; line-height:1.4;}
+.mu-hero .mu-date{margin-top:6px; font-size:13px; color:#9fb3a8; font-weight:500;}
+/* slim quote pill */
+.mu-pill{display:block; margin:0 0 4px; background:rgba(34,197,94,.07); border:1px solid rgba(34,197,94,.16); border-radius:999px; padding:10px 16px; color:#a9c4b3; font-size:13px; line-height:1.35;}
+[data-testid="stHeading"] p, [data-testid="stHeading"] h2, [data-testid="stHeading"] h3,
+[data-testid="stHeadingWithActionElements"] p{font-size:12px !important; font-weight:700 !important; letter-spacing:.09em !important; text-transform:uppercase !important; color:#8b96a5 !important; margin:0 !important;}
+/* cards */
+.mu-card{background:var(--card); border:1px solid var(--line); border-radius:20px; padding:16px; box-shadow:0 18px 34px -30px rgba(0,0,0,.9); position:relative; overflow:hidden;}
+.mu-card .mu-lbl{font-size:13px; color:var(--muted); font-weight:600; letter-spacing:.01em;}
+.mu-card .mu-val{font-size:34px; font-weight:800; letter-spacing:-0.03em; margin-top:4px; font-variant-numeric:tabular-nums; color:var(--txt); line-height:1.05;}
+.mu-card .mu-sub{font-size:12px; color:var(--muted); margin-top:4px;}
+.mu-ring{position:absolute; right:12px; top:12px; width:46px; height:46px; border-radius:50%; display:grid; place-items:center;}
+.mu-ring:before{content:""; position:absolute; inset:5px; border-radius:50%; background:var(--card);}
+.mu-ring span{position:relative; font-size:11px; font-weight:700; color:var(--txt); font-variant-numeric:tabular-nums;}
+/* buttons */
+.stButton>button, .stDownloadButton>button{width:100%; border-radius:14px; padding:13px 16px; font-size:15px; font-weight:700; border:1px solid var(--line); background:var(--card2); color:var(--txt); box-shadow:none; transition:none;}
+.stButton>button:hover{border-color:rgba(34,197,94,.35); color:var(--txt);}
+.stButton>button[kind="primary"], .stFormSubmitButton>button{background:linear-gradient(180deg,#2ee06a,#16a34a); color:#04170b; border:0; box-shadow:0 12px 26px -14px rgba(34,197,94,.85);}
+.stButton>button p{font-size:15px !important; font-weight:700 !important;}
+/* inputs */
+div[data-testid="stTextInput"] input, div[data-testid="stNumberInput"] input,
+div[data-testid="stTextArea"] textarea{background:var(--card) !important; color:var(--txt) !important; border:1px solid var(--line) !important; border-radius:14px !important; padding:12px 14px !important; font-size:15px !important;}
+div[data-testid="stTextInput"] > div, div[data-testid="stNumberInput"] > div,
+div[data-testid="stTextArea"] > div{border:0 !important; background:transparent !important;}
+div[data-testid="stNumberInput"] button{background:var(--card2) !important; color:var(--txt) !important; border-color:var(--line) !important;}
+div[data-baseweb="select"] > div{background:var(--card) !important; border:1px solid var(--line) !important; border-radius:14px !important; min-height:48px;}
+div[data-baseweb="select"] div[role="button"]{background:transparent !important; color:var(--txt) !important;}
+div[data-baseweb="popover"] ul, div[data-baseweb="menu"]{background:var(--card2) !important;}
+li[role="option"]{background:var(--card2) !important; color:var(--txt) !important;}
+li[role="option"]:hover{background:#1f2833 !important;}
+[data-testid="stMultiSelect"] [data-baseweb="tag"]{background:rgba(34,197,94,.16) !important; border:1px solid rgba(34,197,94,.35) !important; border-radius:10px !important;}
+[data-testid="stMultiSelect"] [data-baseweb="tag"] *{color:#7ff0a6 !important; background:transparent !important;}
+[data-testid="stCheckbox"] [data-baseweb="checkbox"] > div:first-child,
+[data-testid="stCheckbox"] [data-baseweb="checkbox"] div[role="checkbox"]{ background:var(--card) !important; border-color:var(--line) !important; border-radius:7px !important;}
+/* alerts */
+[data-testid="stAlert"], div[data-baseweb="notification"]{background:rgba(34,197,94,.06) !important; border:1px solid rgba(34,197,94,.16) !important; border-radius:16px !important; color:#c6dccd !important; box-shadow:none !important;}
+[data-testid="stAlert"] p{color:#c6dccd !important; font-size:13px !important;}
+[data-testid="stAlert"]{padding:10px 14px !important; border-radius:14px !important; box-shadow:none !important;}
+[data-testid="stAlert"]>div{background:transparent !important; border:0 !important; gap:0 !important;}
+[data-testid="stAlert"]{min-height:0 !important;}
+[data-testid="stAlertContainer"],[data-testid^="stAlertContent"]{padding:0 !important;}
+[data-testid="stAlert"] > div{padding:10px 14px !important;}
+[data-testid="stAlert"] svg{display:none !important;}
+/* progress */
+[data-testid="stProgress"] div[role="progressbar"], .stProgress div[role="progressbar"]{ background:rgba(255,255,255,.07) !important; border-radius:999px !important; height:8px !important;}
+[data-testid="stProgress"] div[role="progressbar"] > div,
+.stProgress div[role="progressbar"] > div{background:rgba(255,255,255,.07) !important; border-radius:999px !important;}
+[data-testid="stProgress"] div[role="progressbar"] > div > div,
+.stProgress div[role="progressbar"] > div > div{background:linear-gradient(90deg,#16a34a,#2ee06a) !important; border-radius:999px !important;}
+.stMainBlockContainer, [data-testid="stMainBlockContainer"]{padding-bottom:120px !important;}
+.mu-row{display:flex; align-items:center; gap:10px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:13px 14px; margin-bottom:8px;}
+.mu-row .mu-idx{font-size:11px; color:#6b7684; font-weight:700; min-width:18px; font-variant-numeric:tabular-nums;}
+.mu-row .mu-ex{font-size:16px; font-weight:600; color:var(--txt); flex:1; min-width:0; line-height:1.25;}
+.mu-row .mu-det{font-size:13px; color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums;}
+/* tables */
+.mu-tbl{width:100%; overflow-x:auto; border-radius:18px; border:1px solid var(--line); background:var(--card); -webkit-overflow-scrolling:touch;}
+.mu-tbl table{width:100%; border-collapse:collapse; font-size:13.5px; color:var(--txt); table-layout:auto;}
+.mu-tbl thead th{background:transparent; color:var(--muted); font-weight:600; text-align:left; padding:11px 10px; white-space:normal; border-bottom:1px solid var(--line); font-size:11px; text-transform:uppercase; letter-spacing:.04em;}
+.mu-tbl tbody td{padding:11px 10px; border-bottom:1px solid rgba(255,255,255,.05); white-space:normal; font-variant-numeric:tabular-nums; line-height:1.3;}
+.mu-tbl tbody tr:last-child td{border-bottom:0;}
+/* charts */
+[data-testid="stVegaLiteChart"]{background:var(--card); border:1px solid var(--line); border-radius:18px; padding:8px 8px 2px; box-sizing:border-box; overflow:visible;}
+[data-testid="stVegaLiteChart"] svg{background:transparent !important; max-width:100% !important; overflow:visible !important;}
+[data-testid="stVegaLiteChart"] svg text{fill:var(--muted) !important;}
+[data-testid="stVegaLiteChart"] svg line{stroke:rgba(255,255,255,.06) !important;}
+/* expander */
+[data-testid="stExpander"] details{background:var(--card) !important; border:1px solid var(--line) !important; border-radius:16px !important; overflow:hidden;}
+[data-testid="stExpander"] summary{background:transparent !important; color:var(--txt) !important; font-size:14px !important; font-weight:600 !important; display:flex !important; align-items:center !important; gap:8px !important; padding:12px 14px !important;}
+[data-testid="stExpander"] summary p, [data-testid="stExpander"] summary span{ font-size:14px !important; font-weight:600 !important; line-height:1.2 !important; margin:0 !important; color:#eef2f7 !important; white-space:normal !important;}
+[data-testid="stExpander"] summary:hover{color:var(--green) !important;}
+/* columns */
+[data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important; gap:10px !important;}
+[data-testid="stHorizontalBlock"]>div{min-width:0 !important;}
+/* floating tab bar */
+.st-key-mu_nav{position:fixed; left:12px; right:12px; bottom:12px; z-index:9999; background:rgba(17,22,29,.78); backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%); border:1px solid rgba(255,255,255,.08); border-radius:22px; padding:6px 6px calc(6px + env(safe-area-inset-bottom)); box-shadow:0 24px 50px -20px rgba(0,0,0,.9);}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]{gap:0 !important; flex-wrap:nowrap !important; align-items:stretch !important;}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]>div{width:auto !important; flex:1 1 0 !important; min-width:0 !important;}
+.st-key-mu_nav .stButton>button{background:transparent !important; border:0 !important; box-shadow:none !important; min-height:52px; padding:6px 0 4px; color:#78838f; font-size:10px; line-height:1.1; border-radius:16px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;}
+.st-key-mu_nav .stButton>button p{font-size:10px !important; font-weight:600 !important; letter-spacing:.01em; color:inherit !important;}
+.st-key-mu_nav .stButton>button:before{content:""; width:24px; height:24px; display:block; background-color:currentColor; -webkit-mask-repeat:no-repeat; mask-repeat:no-repeat; -webkit-mask-position:center; mask-position:center; -webkit-mask-size:24px 24px; mask-size:24px 24px;}
+.st-key-mu_nav .stButton>button[kind="primary"]{color:var(--green) !important; background:rgba(34,197,94,.13) !important;}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]>div:nth-child(1) .stButton>button:before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10.7 12 3l9 7.7 M5.6 9.4V21h12.8V9.4'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10.7 12 3l9 7.7 M5.6 9.4V21h12.8V9.4'/%3E%3C/svg%3E");}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]>div:nth-child(2) .stButton>button:before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v14 M5 12h14'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v14 M5 12h14'/%3E%3C/svg%3E");}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]>div:nth-child(3) .stButton>button:before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 6h13 M8 12h13 M8 18h13 M3.6 6h.01 M3.6 12h.01 M3.6 18h.01'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 6h13 M8 12h13 M8 18h13 M3.6 6h.01 M3.6 12h.01 M3.6 18h.01'/%3E%3C/svg%3E");}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]>div:nth-child(4) .stButton>button:before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 20.5h17 M7.5 17V10 M12 17V5.5 M16.5 17v-4.5'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 20.5h17 M7.5 17V10 M12 17V5.5 M16.5 17v-4.5'/%3E%3C/svg%3E");}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]>div:nth-child(5) .stButton>button:before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 9v6 M7.2 7v10 M16.8 7v10 M19.8 9v6 M7.2 12h9.6'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 9v6 M7.2 7v10 M16.8 7v10 M19.8 9v6 M7.2 12h9.6'/%3E%3C/svg%3E");}
+.st-key-mu_nav div[data-testid="stHorizontalBlock"]>div:nth-child(6) .stButton>button:before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='8' r='3.6'/%3E%3Cpath d='M4.8 20.4c0-3.6 3.2-5.6 7.2-5.6s7.2 2 7.2 5.6'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='8' r='3.6'/%3E%3Cpath d='M4.8 20.4c0-3.6 3.2-5.6 7.2-5.6s7.2 2 7.2 5.6'/%3E%3C/svg%3E");}
+/* weekly plan rows */
+.mu-plan{display:flex; flex-direction:column; gap:8px; margin:4px 0 6px;}
+.mu-plan-row{display:flex; gap:12px; align-items:flex-start; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px;}
+.mu-plan-row.mu-today{border-left:3px solid var(--green); padding-left:12px; background:linear-gradient(90deg, rgba(34,197,94,.10), rgba(34,197,94,0) 62%);}
+.mu-plan-d{flex:0 0 86px; width:86px; font-size:14px; font-weight:700; color:var(--txt); line-height:1.3;}
+.mu-plan-d span{display:block; margin-top:2px; font-size:10.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted);}
+.mu-plan-ex{flex:1; font-size:12.5px; line-height:1.5; color:var(--muted);}</style>"""
+st.markdown(MU_CSS, unsafe_allow_html=True)
+
+V43_CSS = """<style>
+:root{--bg:#0c0b0a; --card:rgba(20,22,26,.55); --card2:rgba(30,28,25,.72); --line:rgba(255,255,255,.10);
+  --txt:#f7f2ec; --muted:#a89d92; --green:#8ee36b; --green2:#63c94a; --lime:#c9f56d;}
+.stApp,[data-testid="stAppViewContainer"],.main{background:#0c0b0a !important;}
+.block-container{padding:0 16px 190px !important;}
+[data-testid="stAppViewBlockContainer"]{padding-top:0 !important;}
+.mu-top{padding:12px 2px 10px !important;}
+/* frosted cards */
+.mu-card{background:rgba(20,22,26,.55) !important; -webkit-backdrop-filter:blur(18px) saturate(135%);
+  backdrop-filter:blur(18px) saturate(135%); border:1px solid rgba(255,255,255,.12) !important;
+  border-radius:22px !important; box-shadow:0 24px 48px -28px rgba(0,0,0,.95) !important; padding:16px 16px 15px !important;}
+.mu-card .mu-lbl{font-size:11.5px; letter-spacing:.09em; text-transform:uppercase; color:#c0b5a9; font-weight:600;}
+.mu-card .mu-val{font-size:34px; font-weight:800; letter-spacing:-.035em; margin-top:8px; color:#f7f2ec;}
+.mu-card .mu-sub{font-size:12px; color:#a1978c; margin-top:8px;}
+.mu-card.acc-lime .mu-val{color:#c9f56d;}
+.mu-card.acc-green .mu-val{color:#8ee36b;}
+.mu-card.acc-white .mu-val{color:#f7f2ec;}
+.mu-hr{height:1px; background:rgba(255,255,255,.10); margin:11px 0 0;}
+.mu-card .mu-bar{position:absolute; left:0; right:0; bottom:0; height:3px; background:rgba(255,255,255,.07);}
+.mu-card .mu-bar i{display:block; height:100%; background:linear-gradient(90deg,#c9f56d,#63c94a);}
+/* photo hero */
+.mu-hero{margin:0 -16px 0 !important; padding:0 20px 78px !important; height:410px; border-radius:0 0 30px 30px !important;
+  border:0 !important; box-shadow:none !important; display:flex; flex-direction:column; justify-content:flex-end;
+  background-image:linear-gradient(180deg, rgba(12,11,10,.20) 0%, rgba(12,11,10,.34) 36%, rgba(12,11,10,.88) 74%, rgba(12,11,10,.99) 100%), __HOME__ !important;
+  background-size:cover !important; background-position:center 32% !important; background-repeat:no-repeat !important;}
+.mu-hero:after{display:none !important;}
+.mu-hero .mu-kick{font-size:10.5px; letter-spacing:.20em; text-transform:uppercase; color:#ffcfae; font-weight:700; margin-bottom:10px;}
+.mu-hero .mu-hello{font-size:30px !important; font-weight:800 !important; letter-spacing:-.035em !important; line-height:1.08 !important; color:#fff !important;}
+.mu-hero .mu-date{font-size:13px !important; color:rgba(255,255,255,.70) !important; margin-top:7px !important;}
+.mu-hero .mu-quote{display:none !important;}
+.mu-grid2{display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:-52px 0 0; position:relative; z-index:3;}
+/* page band */
+.mu-band{margin:0 -16px 12px; height:120px; border-radius:0 0 24px 24px; display:flex; flex-direction:column;
+  justify-content:flex-end; padding:0 18px 15px; background-size:cover; background-repeat:no-repeat; position:relative; overflow:hidden;}
+.mu-band.b1{background-image:linear-gradient(180deg, rgba(12,11,10,.34) 0%, rgba(12,11,10,.88) 100%), __B1__;}
+.mu-band.b2{background-image:linear-gradient(180deg, rgba(12,11,10,.34) 0%, rgba(12,11,10,.88) 100%), __B2__;}
+.mu-band .mu-bt{font-size:24px; font-weight:800; letter-spacing:-.03em; color:#fff; line-height:1.1;}
+.mu-band .mu-bs{font-size:12px; color:rgba(255,255,255,.62); margin-top:4px;}
+/* frosted containers */
+.st-key-mu_progcard{background:rgba(20,22,26,.55); -webkit-backdrop-filter:blur(16px) saturate(130%); backdrop-filter:blur(16px) saturate(130%);
+  border:1px solid rgba(255,255,255,.10); border-radius:22px; padding:14px 16px 16px; margin-top:4px;}
+.st-key-mu_progcard h3{color:#c0b5a9 !important;}
+[data-testid="stProgress"]>div>div{background:rgba(255,255,255,.09) !important;}
+[data-testid="stProgress"]>div>div>div{background:linear-gradient(90deg,#c9f56d,#63c94a) !important;}
+.mu-next{background:rgba(20,22,26,.55); -webkit-backdrop-filter:blur(18px) saturate(135%); backdrop-filter:blur(18px) saturate(135%); border:1px solid rgba(255,255,255,.12); border-radius:22px; padding:16px 16px 15px; margin-top:16px; box-shadow:0 24px 48px -28px rgba(0,0,0,.95);}
+.mu-next .mu-nl{font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#c0b5a9; font-weight:700;}
+.mu-next .mu-nt{font-size:26px; font-weight:800; letter-spacing:-.03em; color:#fff; margin-top:9px;}
+.mu-next .mu-ns{font-size:12.5px; color:#a1978c; margin-top:7px;}
+.mu-next .mu-nk{display:inline-block; font-size:10.5px; letter-spacing:.10em; text-transform:uppercase; font-weight:700; color:#c9f56d; margin-top:12px;}
+</style>"""
+
+V43_CSS = (V43_CSS.replace("__HOME__", PHOTO_HOME).replace("__B1__", PHOTO_B1).replace("__B2__", PHOTO_B2))
+st.markdown(V43_CSS, unsafe_allow_html=True)
+
+
+
+def mu_brand():
+    st.markdown(
+        '<div class="mu-brand">'
+        '<svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true">'
+        '<rect x="2" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
+        '<rect x="19.5" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
+        '<rect x="5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
+        '<rect x="16.5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
+        '<rect x="8" y="10.75" width="8" height="2.5" rx="1.25" fill="#22c55e"/>'
+        '</svg>'
+        '<span class="mu-name">%s</span></div>' % APP_NAME,
+        unsafe_allow_html=True,
+    )
+
+
 
 # finish remembering a code accepted on the previous run
 _pending_invite = st.session_state.pop("invite_pending", None)
@@ -177,7 +494,12 @@ if not st.session_state.splash_done:
             shown = False
         if not shown:
             st.markdown(
-                "<div style='text-align:center;font-size:110px;line-height:1.1'>💪</div>",
+                "<div style='text-align:center;padding:26px 0'><svg width='72' height='72' viewBox='0 0 24 24'>"
+                "<rect x='2' y='9.5' width='2.5' height='5' rx='1' fill='#22c55e'/>"
+                "<rect x='19.5' y='9.5' width='2.5' height='5' rx='1' fill='#22c55e'/>"
+                "<rect x='5' y='7' width='2.5' height='10' rx='1' fill='#22c55e'/>"
+                "<rect x='16.5' y='7' width='2.5' height='10' rx='1' fill='#22c55e'/>"
+                "<rect x='8' y='10.75' width='8' height='2.5' rx='1.25' fill='#22c55e'/></svg></div>",
                 unsafe_allow_html=True,
             )
         st.markdown(
@@ -1260,7 +1582,7 @@ def exercise_visual(name):
         except Exception:
             pass
     cue = CUES.get(name, "Keep your back straight, move slowly and breathe.")
-    st.info("💡 How to: " + cue)
+    st.info("How to:"+ cue)
 
 
 TIMER_HTML = """
@@ -1275,7 +1597,7 @@ TIMER_HTML = """
   </div>
   <div>
     <button id="go" style="font-size:20px;padding:12px 22px;background:#22c55e;color:#06210f;border:0;border-radius:10px;font-weight:bold">▶ Start</button>
-    <button id="rs" style="font-size:20px;padding:12px 16px;border:0;border-radius:10px;background:#2a3142;color:#fafafa">↺</button>
+    <button id="rs"style="font-size:20px;padding:12px 16px;border:0;border-radius:10px;background:#2a3142;color:#fafafa"></button>
   </div>
 </div>
 <script>
@@ -1978,10 +2300,10 @@ def admin_stats():
 
 
 if st.session_state.get("admin_mode") and not st.session_state.user:
-    st.title("🔒 Admin")
+    st.title("Admin")
     if not ADMIN_PIN:
         st.error("Admin is off. Set admin_pin in Streamlit Secrets to turn it on.")
-        st.button("← Back", key="admin_back_off", on_click=lambda: st.session_state.update(admin_mode=""))
+        st.button("Back", key="admin_back_off", on_click=lambda: st.session_state.update(admin_mode=""))
         st.stop()
     if st.session_state.admin_mode == "ask":
         lock_path = os.path.join(BASE_DIR, "diet_adminlock.json")
@@ -2014,7 +2336,7 @@ if st.session_state.get("admin_mode") and not st.session_state.user:
                 rerun_app()
             if st.session_state.pop("admin_err", False):
                 st.error("Wrong PIN.")
-        st.button("← Back", key="admin_back", on_click=lambda: st.session_state.update(admin_mode=""))
+        st.button("Back", key="admin_back", on_click=lambda: st.session_state.update(admin_mode=""))
         st.stop()
     # ---- the admin view: read only
     if supa_on():
@@ -2030,10 +2352,10 @@ if st.session_state.get("admin_mode") and not st.session_state.user:
     else:
         st.warning("Local files only (local_mode). Data on this server is wiped when it restarts.")
         arows = admin_stats()
-        st.metric("Registered users", len(arows))
+        stat_card("Registered users", len(arows), None, None, st)
         st.caption("Read only. Shows who has files on this server.")
         if arows:
-            st.dataframe(pd.DataFrame(arows), use_container_width=True, hide_index=True)
+            mu_table(pd.DataFrame(arows))
     st.button("Close admin", key="admin_close", on_click=lambda: st.session_state.update(admin_mode=""))
     st.stop()
 
@@ -2045,7 +2367,7 @@ if not st.session_state.user:
             st.session_state.auth_name = remembered
 
 if not st.session_state.user:
-    st.title("👋 " + APP_NAME)
+    mu_brand()
     if not invite_ok():
         st.write("MuscleUp is invite only. Type your invite code to start.")
         typed_key = st.text_input("Invite code", max_chars=30, key="invite_in")
@@ -2135,7 +2457,7 @@ if not st.session_state.user:
                     except Exception as e:
                         _supa_note_fail(e)
                     st.error("Name or PIN is wrong.")
-    st.button("← Use a different name", key="pin_back", on_click=forget_name, use_container_width=True)
+    st.button("Use a different name", key="pin_back", on_click=forget_name, use_container_width=True)
     st.stop()
 
 # a user is chosen: point the files at this user and load their data
@@ -2979,16 +3301,16 @@ def body_svg(bt, gender):
 def run_onboarding():
     prof_now = st.session_state.get("profile") or {}
     step = int(st.session_state.get("ob_step", 0))
-    st.title("👋 Welcome to %s" % APP_NAME)
+    mu_brand()
     st.progress(min(1.0, (step + 1) / 4.0))
     if step == 0:
         st.subheader("Step 1 of 4: You are")
         c1, c2 = st.columns(2)
-        if c1.button("👦 Male", key="ob_male", use_container_width=True):
+        if c1.button("Male", key="ob_male", use_container_width=True):
             st.session_state.ob_gender = "Male"
             st.session_state.ob_step = 1
             rerun_app()
-        if c2.button("👧 Female", key="ob_female", use_container_width=True):
+        if c2.button("Female", key="ob_female", use_container_width=True):
             st.session_state.ob_gender = "Female"
             st.session_state.ob_step = 1
             rerun_app()
@@ -3005,7 +3327,7 @@ def run_onboarding():
                 st.session_state.ob_body = bt
                 st.session_state.ob_step = 2
                 rerun_app()
-        if st.button("← Back", key="ob_back1"):
+        if st.button("Back", key="ob_back1"):
             st.session_state.ob_step = 0
             rerun_app()
     elif step == 2:
@@ -3020,7 +3342,7 @@ def run_onboarding():
             st.session_state.ob_w_val = float(weight)
             st.session_state.ob_step = 3
             rerun_app()
-        if st.button("← Back", key="ob_back2"):
+        if st.button("Back", key="ob_back2"):
             st.session_state.ob_step = 1
             rerun_app()
     else:
@@ -3056,7 +3378,7 @@ def run_onboarding():
                 for _k in ("ob_gender", "ob_body", "ob_h_val", "ob_w_val"):
                     st.session_state.pop(_k, None)
                 rerun_app()
-        if st.button("← Back", key="ob_back3"):
+        if st.button("Back", key="ob_back3"):
             st.session_state.ob_step = 2
             rerun_app()
     st.stop()
@@ -3097,12 +3419,41 @@ def protein_reference_weight(prof):
     return gw
 
 
+# Protein per kg of the reference weight, by goal. All three ranges are the
+# ones he asked for: maintain 0.8-1.2, fat loss 1.2-1.6, build muscle 1.6-2.2.
+# A hard ceiling keeps the top end sane for a very heavy person.
+PROTEIN_BY_GOAL = {
+    "Lose fat": (1.2, 1.6),      # what he asked for: 1.2 to 1.6 g per kg
+    "Build muscle": (1.6, 2.2),  # what he asked for: 1.6 to 2.2 g per kg
+    "Stay same": (0.8, 1.2),     # what he asked for: 0.8 to 1.2 g per kg
+}
+PROTEIN_DEFAULT = (1.2, 1.6)
+PROTEIN_MAX_CAP = 200   # grams a day, a ceiling for very heavy people
+GOAL_PHRASE = {
+    "Lose fat": "lose fat",
+    "Build muscle": "build muscle",
+    "Stay same": "stay the same",
+}
+
+
+def protein_band(prof):
+    """(low, high) grams of protein per kg for this person's goal."""
+    return PROTEIN_BY_GOAL.get(str(prof.get("goal", "")).strip(), PROTEIN_DEFAULT)
+
+
 def protein_range(prof):
-    """(target, max) protein in grams: 1.2x and 1.6x of the reference weight."""
+    """(target, max) protein in grams for the goal and the reference weight."""
     ref = protein_reference_weight(prof)
     if ref <= 0:
         return 0.0, 0.0
-    return round(ref * 1.2), round(ref * 1.6)
+    lo, hi = protein_band(prof)
+    target = round(ref * lo)
+    mx = round(ref * hi)
+    if mx > PROTEIN_MAX_CAP:
+        mx = PROTEIN_MAX_CAP
+    if target > mx:
+        target = mx
+    return target, mx
 
 
 def calc(prof):
@@ -3353,26 +3704,485 @@ def go(page):
     st.session_state.page = page
 
 
-# ----------------------------------------------------------------- nav bar
-PAGES = [
-    ("Home", "🏠 Home"),
-    ("Add Food", "➕ Add"),
-    ("My Day", "📋 Day"),
-    ("Progress", "📈 Progress"),
-    ("Workout", "🏋️ Workout"),
-    ("Profile", "👤 Profile"),
-]
-cols = st.columns(6)
-for i, (key, label) in enumerate(PAGES):
-    cols[i].button(
-        label,
-        key="nav_" + key,
-        on_click=go,
-        args=(key,),
-        use_container_width=True,
-        type="primary" if st.session_state.page == key else "secondary",
+
+# ----------------------------------------------------------------- workout player
+import streamlit.components.v1 as components
+
+PLY_REST = 60
+
+FIG_CSS = """<style>
+.fig{width:158px;height:158px;display:block;margin:0 auto;overflow:visible;filter:drop-shadow(0 10px 22px rgba(0,0,0,.75));}
+.fig line,.fig circle{stroke:#c9f56d;stroke-width:5;stroke-linecap:round;fill:none;}
+.fig .hd{fill:#c9f56d;stroke:none;}
+.fig .bar{stroke:#f7f2ec;stroke-width:4.5;}
+.fig .plate{fill:#8ee36b;stroke:none;}
+.fig .topbar{stroke:rgba(255,255,255,.45);stroke-width:3;}
+.fig .floor{stroke:rgba(255,255,255,.14);stroke-width:2;}
+.fig *{transform-box:view-box;}
+.fig-body,.fig-torso,.armL,.armR,.foreL,.foreR,.thighL,.thighR,.shinL,.shinR,.fig-bar{
+  animation-duration:2.6s;animation-iteration-count:infinite;animation-timing-function:ease-in-out;animation-direction:alternate;}
+.fig-press .armL{animation-name:f_pressL;transform-origin:60px 38px;}
+.fig-press .armR{animation-name:f_pressR;transform-origin:60px 38px;}
+.fig-press .fig-bar{animation-name:f_barUp;transform-origin:60px 74px;}
+@keyframes f_pressL{from{transform:rotate(6deg)}to{transform:rotate(78deg)}}
+@keyframes f_pressR{from{transform:rotate(-6deg)}to{transform:rotate(-78deg)}}
+@keyframes f_barUp{from{transform:translateY(0)}to{transform:translateY(-30px)}}
+.fig-raise .armL{animation-name:f_raiseL;transform-origin:60px 38px;}
+.fig-raise .armR{animation-name:f_raiseR;transform-origin:60px 38px;}
+@keyframes f_raiseL{from{transform:rotate(0)}to{transform:rotate(54deg)}}
+@keyframes f_raiseR{from{transform:rotate(0)}to{transform:rotate(-54deg)}}
+.fig-curl .foreL{animation-name:f_curlL;transform-origin:44px 58px;}
+.fig-curl .foreR{animation-name:f_curlR;transform-origin:76px 58px;}
+.fig-curl .fig-bar{animation-name:f_barUp2;transform-origin:60px 74px;}
+@keyframes f_curlL{from{transform:rotate(0)}to{transform:rotate(-96deg)}}
+@keyframes f_curlR{from{transform:rotate(0)}to{transform:rotate(96deg)}}
+@keyframes f_barUp2{from{transform:translateY(0)}to{transform:translateY(-16px)}}
+.fig-squat .fig-body{animation-name:f_squatBody;}
+.fig-squat .thighL{animation-name:f_thighL;transform-origin:60px 70px;}
+.fig-squat .thighR{animation-name:f_thighR;transform-origin:60px 70px;}
+.fig-squat .shinL{animation-name:f_shinL;transform-origin:52px 86px;}
+.fig-squat .shinR{animation-name:f_shinR;transform-origin:68px 86px;}
+@keyframes f_squatBody{from{transform:translateY(0)}to{transform:translateY(15px)}}
+@keyframes f_thighL{from{transform:rotate(0)}to{transform:rotate(-24deg)}}
+@keyframes f_thighR{from{transform:rotate(0)}to{transform:rotate(24deg)}}
+@keyframes f_shinL{from{transform:rotate(0)}to{transform:rotate(26deg)}}
+@keyframes f_shinR{from{transform:rotate(0)}to{transform:rotate(-26deg)}}
+.fig-hinge .fig-torso{animation-name:f_hinge;transform-origin:60px 70px;}
+@keyframes f_hinge{from{transform:rotate(0)}to{transform:rotate(48deg)}}
+.fig-pull .fig-body{animation-name:f_pullBody;}
+.fig-pull .armL{animation-name:f_pullL;transform-origin:60px 38px;}
+.fig-pull .armR{animation-name:f_pullR;transform-origin:60px 38px;}
+@keyframes f_pullBody{from{transform:translateY(10px)}to{transform:translateY(-4px)}}
+@keyframes f_pullL{from{transform:rotate(30deg)}to{transform:rotate(64deg)}}
+@keyframes f_pullR{from{transform:rotate(-30deg)}to{transform:rotate(-64deg)}}
+.fig-plank .fig-body{animation-name:f_plank;transform-origin:58px 100px;}
+@keyframes f_plank{from{transform:rotate(70deg)}to{transform:rotate(74deg)}}
+.fig.nobar .fig-bar{display:none;}
+.fig.nobar .plate{display:none;}
+.fig-notop .topbar{display:none;}
+@media (prefers-reduced-motion: reduce){.fig *{animation:none !important}}
+</style>"""
+
+
+def fig_kind(nm):
+    n = " " + str(nm or "").lower() + " "
+    if any(k in n for k in ("plank", "wall sit", "handstand", "hold", "climber")):
+        return "plank"
+    if any(k in n for k in ("squat", "lunge", "leg press", "leg extension", "calf", "high knee", "step up")):
+        return "squat"
+    if any(k in n for k in ("deadlift", "romanian", "hinge", "bridge", "good morning")):
+        return "hinge"
+    if any(k in n for k in ("curl", "skull", "pushdown", "kickback", "tricep extension")):
+        return "curl"
+    if any(k in n for k in ("raise", "fly", "lateral", "rear delt", "shrug", "jack", "stretch", "swing", "circle")):
+        return "raise"
+    if any(k in n for k in ("pull", "row", "chin", "lat ", "pulldown")):
+        return "pull"
+    return "press"
+
+
+def figure_html(nm, show_bar=True, top_bar=False):
+    kind = fig_kind(nm)
+    cls = "fig fig-" + kind + ("" if show_bar else " nobar") + ("" if top_bar else " fig-notop")
+    svg = (
+        "<svg class='" + cls + "' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg' aria-hidden='true'>"
+        "<line class='floor' x1='14' y1='112' x2='106' y2='112'/>"
+        "<line class='topbar' x1='26' y1='12' x2='94' y2='12'/>"
+        "<g class='fig-body'>"
+        "<g class='fig-torso'>"
+        "<circle class='hd' cx='60' cy='22' r='8.5'/>"
+        "<line x1='60' y1='31' x2='60' y2='70'/>"
+        "<g class='armL'><line x1='60' y1='38' x2='44' y2='58'/>"
+        "<g class='foreL'><line x1='44' y1='58' x2='44' y2='74'/></g></g>"
+        "<g class='armR'><line x1='60' y1='38' x2='76' y2='58'/>"
+        "<g class='foreR'><line x1='76' y1='58' x2='76' y2='74'/></g></g>"
+        "<g class='fig-bar'><line class='bar' x1='30' y1='74' x2='90' y2='74'/>"
+        "<rect class='plate' x='26' y='64' width='6' height='20' rx='2'/>"
+        "<rect class='plate' x='88' y='64' width='6' height='20' rx='2'/></g>"
+        "</g>"
+        "<g class='thighL'><line x1='60' y1='70' x2='52' y2='86'/>"
+        "<g class='shinL'><line x1='52' y1='86' x2='50' y2='102'/></g></g>"
+        "<g class='thighR'><line x1='60' y1='70' x2='68' y2='86'/>"
+        "<g class='shinR'><line x1='68' y1='86' x2='70' y2='102'/></g></g>"
+        "</g></svg>"
     )
-st.divider()
+    return FIG_CSS + svg
+
+
+PLY_CSS = """<style>
+html,body,.stApp,[data-testid="stAppViewContainer"]{background:#08080a !important;}
+.block-container{padding:0 18px !important; max-width:100% !important;}
+[data-testid="stAppViewBlockContainer"]{padding-top:0 !important;}
+[data-testid="stHeader"]{display:none !important;}
+.ply-bg{position:fixed; inset:0; z-index:0; background-size:cover; background-position:center 22%; background-repeat:no-repeat;
+  background-image:linear-gradient(180deg, rgba(8,8,10,.52) 0%, rgba(8,8,10,.72) 38%, rgba(8,8,10,.92) 72%, #08080a 100%), __PLY__;}
+.st-key-ply_fig{position:fixed !important; top:44px !important; left:0 !important; right:0 !important; width:auto !important;
+  z-index:2; text-align:center; pointer-events:none;}
+.ply-wrap{position:fixed !important; left:18px !important; right:18px !important; width:auto !important;
+  bottom:calc(104px + env(safe-area-inset-bottom)); z-index:3; padding:0;}
+.ply-wrap.resting{bottom:calc(206px + env(safe-area-inset-bottom)) !important;}
+.ply-stage{display:inline-block; font-size:10px; letter-spacing:.16em; text-transform:uppercase; font-weight:700;
+  color:#08130a; background:#c9f56d; border-radius:20px; padding:4px 10px; margin-bottom:10px;}
+.ply-stage.warm{background:#f7f2ec;}
+.ply-stage.stretch{background:#8ee36b;}
+.ply-step{font-size:11px; letter-spacing:.20em; text-transform:uppercase; color:#c9f56d; font-weight:700;}
+.ply-line{height:3px; border-radius:3px; background:rgba(255,255,255,.16); margin-top:12px; overflow:hidden;}
+.ply-line i{display:block; height:100%; border-radius:3px; background:linear-gradient(90deg,#c9f56d,#63c94a);}
+.ply-grp{font-size:12px; letter-spacing:.06em; color:#a89d92; margin-top:20px; text-transform:uppercase; font-weight:600;}
+.ply-name{font-size:34px; font-weight:800; letter-spacing:-.035em; line-height:1.06; color:#fff; margin-top:8px;}
+.ply-meta{font-size:15.5px; font-weight:600; color:rgba(255,255,255,.80); margin-top:14px;}
+.ply-wt{display:inline-block; margin-top:16px; padding:10px 16px; border-radius:16px;
+  background:rgba(20,22,26,.55); border:1px solid rgba(255,255,255,.12);
+  -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);}
+.ply-wt span{font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:#c0b5a9; font-weight:700;}
+.ply-wt b{font-size:19px; color:#f7f2ec; margin-left:9px; letter-spacing:-.02em;}
+.ply-tip{font-size:12.5px; color:rgba(255,255,255,.55); margin-top:22px; padding-top:15px;
+  border-top:1px solid rgba(255,255,255,.10); line-height:1.45; max-width:300px;}
+.st-key-ply_rest{position:fixed !important; left:14px !important; right:14px !important; width:auto !important; max-width:none !important; box-sizing:border-box !important; bottom:calc(86px + env(safe-area-inset-bottom)); z-index:56;}
+.st-key-ply_rest div[data-testid="stHorizontalBlock"]{width:100% !important; gap:10px !important; align-items:center !important; flex-wrap:nowrap !important;}
+.st-key-ply_rest .stButton>button{min-height:52px; border-radius:16px; background:rgba(20,22,26,.62) !important;
+  border:1px solid rgba(255,255,255,.14) !important; color:#e9e2d9 !important;}
+.st-key-ply_rest .stButton>button p{font-size:12.5px !important; font-weight:700 !important;}
+.st-key-ply_bar{position:fixed !important; left:12px !important; right:12px !important; width:auto !important; max-width:none !important; box-sizing:border-box !important; bottom:calc(10px + env(safe-area-inset-bottom)); z-index:60;}
+.st-key-ply_bar div[data-testid="stHorizontalBlock"]{width:100% !important; gap:8px !important; flex-wrap:nowrap !important; align-items:stretch !important;}
+.st-key-ply_bar div[data-testid="stHorizontalBlock"]>div{width:0 !important; flex:1 1 0 !important; min-width:0 !important;}
+.st-key-ply_bar .stButton>button{min-height:56px; padding:0 4px; border-radius:17px;
+  background:rgba(24,27,32,.82) !important; border:1px solid rgba(255,255,255,.12) !important; color:#e9e2d9 !important;}
+.st-key-ply_bar .stButton>button p{font-size:12.5px !important; font-weight:700 !important; white-space:nowrap;}
+.st-key-ply_bar .stButton>button[kind="primary"]{background:linear-gradient(135deg,#8ee36b,#4ec037) !important;
+  border:0 !important; color:#08130a !important; box-shadow:0 14px 30px -14px rgba(78,192,55,.9) !important;}
+.st-key-ply_bar .stButton>button[kind="primary"] p{color:#08130a !important; font-weight:800 !important;}
+.st-key-ply_bar .stButton>button:disabled{opacity:.38;}
+.ply-fin{position:relative; z-index:3; padding:40px 6px 0;}
+.ply-fin .k{font-size:11px; letter-spacing:.20em; text-transform:uppercase; color:#c9f56d; font-weight:700;}
+.ply-fin .h{font-size:36px; font-weight:800; letter-spacing:-.04em; color:#fff; margin-top:12px; line-height:1.05;}
+.ply-fin .s{font-size:13.5px; color:rgba(255,255,255,.62); margin-top:10px;}
+.ply-stats{display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-top:24px;}
+.ply-stats div{background:rgba(20,22,26,.55); border:1px solid rgba(255,255,255,.12); border-radius:18px;
+  padding:14px 12px; -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);}
+.ply-stats span{display:block; font-size:10px; letter-spacing:.10em; text-transform:uppercase; color:#c0b5a9; font-weight:700;}
+.ply-stats b{display:block; font-size:26px; font-weight:800; letter-spacing:-.03em; color:#fff; margin-top:8px;}
+.ply-stats div.x b{color:#c9f56d;}
+.ply-fin .flow{font-size:12.5px; color:rgba(255,255,255,.45); margin-top:22px;}
+</style>"""
+
+
+PLY_WARMUP = [("Arm circles", 30), ("Leg swings", 30), ("Bodyweight squat", 30), ("Jumping jacks", 30)]
+PLY_STRETCH = [("Chest stretch", 30), ("Hamstring stretch", 30), ("Quad stretch", 30)]
+HOME7 = [("Jumping jacks", 1, 45, "Home"), ("Bodyweight squat", 1, 45, "Home"), ("Push-ups", 1, 45, "Home"),
+         ("Glute bridge", 1, 45, "Home"), ("Plank", 1, 45, "Home"), ("Mountain climbers", 1, 45, "Home"),
+         ("High knees", 1, 45, "Home")]
+
+
+def _ply_timed(stage, pairs):
+    return [{"st": stage, "nm": nm, "sets": 1, "reps": int(sec), "unit": "sec", "grp": stage, "log": False}
+            for nm, sec in pairs]
+
+
+def ply_start(items, nogym=False, plan_name="Workout", warm=True, cool=True, timed=False):
+    seq = []
+    if warm:
+        seq += _ply_timed("Warm up", PLY_WARMUP if plan_name != "7 minute home workout" else PLY_WARMUP[:2])
+    for nm, sets_n, reps_n, grp in items:
+        if timed:
+            unit = "sec"
+        elif nm in EXERCISES and EXERCISES[nm]["cardio"]:
+            unit = "min"
+        elif nm in TIMED:
+            unit = "sec"
+        else:
+            unit = "reps"
+        seq.append({"st": "Main", "nm": nm, "sets": int(sets_n), "reps": int(reps_n),
+                    "unit": unit, "grp": grp, "log": True})
+    if cool:
+        seq += _ply_timed("Stretch", PLY_STRETCH if plan_name != "7 minute home workout" else PLY_STRETCH[:2])
+    st.session_state.ply = {
+        "seq": seq, "idx": 0, "setno": 1, "rest_until": 0.0, "fin": False,
+        "ids": {}, "wt": {}, "nogym": bool(nogym), "plan": plan_name,
+    }
+    st.session_state.ply_on = True
+
+
+def ply_stop(to_home=True):
+    st.session_state.ply_on = False
+    st.session_state.ply = None
+    if to_home:
+        st.session_state.page = "Home"
+
+
+def _ply_save_set(ply, idx, e, weight_n):
+    rows = list(st.session_state.workout)
+    rid = ply["ids"].get(str(idx))
+    if rid is not None:
+        for r in rows:
+            if r["id"] == rid:
+                r["sets"] = int(r["sets"]) + 1
+                r["reps"] = int(e["reps"])
+                r["weight"] = float(weight_n)
+    else:
+        rid = max([r["id"] for r in rows] + [0]) + 1
+        rows.append({"id": rid, "date": today_str(), "time": now_local().strftime("%H:%M"),
+                     "exercise": e["nm"], "sets": 1, "reps": int(e["reps"]), "weight": float(weight_n)})
+        ply["ids"][str(idx)] = rid
+    if not save_workout(rows):
+        return False
+    st.session_state.workout = rows
+    return True
+
+
+def _ply_advance(ply, idx, total):
+    ply["rest_until"] = 0
+    if idx + 1 >= total:
+        ply["fin"] = True
+        ply["idx"] = max(0, total - 1)
+    else:
+        ply["idx"] = idx + 1
+        ply["setno"] = 1
+
+
+def _ply_rest_html(secs):
+    ms = int(max(1, secs) * 1000)
+    return ("<style>html,body{margin:0;background:transparent;color:#fff;"
+            "font-family:Inter,system-ui,-apple-system,sans-serif;}"
+            ".w{height:78px;display:flex;flex-direction:column;justify-content:center;"
+            "padding:0 16px;border-radius:16px;background:rgba(20,22,26,.62);"
+            "border:1px solid rgba(255,255,255,.12);}"
+            ".k{font-size:10px;letter-spacing:.20em;color:#c9f56d;font-weight:700;}"
+            ".t{font-size:25px;font-weight:800;letter-spacing:-.02em;margin-top:2px;}"
+            ".b{height:4px;border-radius:4px;background:rgba(255,255,255,.14);margin-top:9px;overflow:hidden;}"
+            ".b i{display:block;height:100%;background:linear-gradient(90deg,#c9f56d,#63c94a);}"
+            "</style><div class='w'><div class='k'>REST</div><div class='t' id='c'>0:00</div>"
+            "<div class='b'><i id='p' style='width:100%'></i></div></div>"
+            "<script>var end=Date.now()+" + str(ms) + ",tot=" + str(ms) + ";"
+            "function tick(){var r=Math.max(0,end-Date.now());var s=Math.ceil(r/1000);"
+            "document.getElementById('c').textContent=Math.floor(s/60)+':'+('0'+(s%60)).slice(-2);"
+            "document.getElementById('p').style.width=(100*r/tot)+'%';}"
+            "tick();setInterval(tick,250);</script>")
+
+
+def _ply_finish(ply):
+    rows = st.session_state.workout
+    ids = set(ply.get("ids", {}).values())
+    used = [r for r in rows if r["id"] in ids]
+    ex_done = len(used)
+    sets_done = sum(int(r["sets"]) for r in used)
+    _grp = {}
+    for r in used:
+        _grp.setdefault(exercise_muscle(r["exercise"]), set()).add(str(r["exercise"]).strip().lower())
+    xp = sum(XP_PER_EXERCISE * min(len(v), XP_EXERCISE_CAP) for v in _grp.values())
+    st.markdown(
+        "<div class='ply-fin'><div class='k'>Session complete</div>"
+        "<div class='h'>Workout done.</div>"
+        "<div class='s'>%s is saved in your log.</div>"
+        "<div class='ply-stats'>"
+        "<div><span>Exercises</span><b>%d</b></div>"
+        "<div><span>Sets</span><b>%d</b></div>"
+        "<div class='x'><span>XP earned</span><b>%d</b></div>"
+        "</div><div class='flow'>Warm up, workout and stretching all count as one session.</div></div>"
+        % (ply.get("plan", "This workout"), ex_done, sets_done, xp),
+        unsafe_allow_html=True,
+    )
+    st.write("")
+    with st.container(key="ply_bar"):
+        c1, c2 = st.columns(2)
+        if c1.button("Back to Home", key="ply_home", use_container_width=True, type="primary"):
+            ply_stop(True)
+            st.rerun()
+        if c2.button("Workout page", key="ply_back", use_container_width=True):
+            ply_stop(False)
+            st.session_state.page = "Workout"
+            st.rerun()
+
+
+PLY_TIPS = {
+    "Arm circles": "Small to big circles. Keep your shoulders relaxed.",
+    "Leg swings": "Hold a wall. Swing each leg forward and back, then side to side.",
+    "Bodyweight squat": "Feet shoulder width. Sit back, chest up, knees over toes.",
+    "Jumping jacks": "Land soft on the balls of your feet. Keep a steady rhythm.",
+    "Chest stretch": "Clasp your hands behind your back and lift your chest.",
+    "Hamstring stretch": "Keep one leg straight, hinge from the hip, reach for your toes.",
+    "Quad stretch": "Hold your ankle behind you, knees together, stand tall.",
+    "Push-ups": "Straight line from head to heels. Elbows at 45 degrees.",
+    "Glute bridge": "Push through your heels and squeeze at the top.",
+    "Plank": "Squeeze your abs. Do not let your hips drop.",
+    "Mountain climbers": "Drive your knees in fast and keep your hips low.",
+    "High knees": "Stay tall, quick feet, knees to hip height.",
+}
+
+
+def ply_screen():
+    ply = st.session_state.get("ply")
+    st.markdown(PLY_CSS.replace("__PLY__", PHOTO_HOME), unsafe_allow_html=True)
+    st.markdown("<div class='ply-bg'></div>", unsafe_allow_html=True)
+    if not ply:
+        st.session_state.ply_on = False
+        return
+    if ply.get("fin"):
+        _ply_finish(ply)
+        return
+    prof = st.session_state.profile
+    seq = ply["seq"]
+    total = max(1, len(seq))
+    idx = min(max(0, int(ply.get("idx", 0))), total - 1)
+    e = seq[idx]
+    tsets = max(1, int(e["sets"]))
+    setno = min(max(1, int(ply.get("setno", 1))), tsets)
+    if e["log"]:
+        if str(idx) not in ply.get("wt", {}):
+            if ply.get("nogym"):
+                sug = 0.0
+            else:
+                try:
+                    sug, _h = suggest_weight(e["nm"], prof["weight"], tsets, e["reps"], st.session_state.workout, set())
+                except Exception:
+                    sug = 0.0
+            ply.setdefault("wt", {})[str(idx)] = float(sug)
+        wt = float(ply.get("wt", {}).get(str(idx), 0.0))
+    else:
+        wt = 0.0
+    if e["unit"] == "sec":
+        target = "%d sec" % e["reps"]
+    elif e["unit"] == "min":
+        target = "%d min" % e["reps"]
+    else:
+        target = "%d reps" % e["reps"]
+    if e["log"]:
+        meta = "Set %d of %d &middot; %s" % (setno, tsets, target)
+    else:
+        meta = target
+    with st.container(key="ply_fig"):
+        st.markdown(figure_html(e["nm"], show_bar=(e["log"] and wt > 0),
+                                top_bar=(fig_kind(e["nm"]) == "pull")), unsafe_allow_html=True)
+    pct = 100.0 * (idx + 1) / total
+    resting0 = float(ply.get("rest_until", 0) or 0) > time.time()
+    cls_st = "warm" if e["st"] == "Warm up" else ("stretch" if e["st"] == "Stretch" else "")
+    wtxt = ("Body weight" if wt <= 0 else ("%g kg" % wt))
+    _cls = " resting" if resting0 else ""
+    grp_html = ("<div class='ply-grp'>%s</div>" % e["grp"]) if e["log"] else ""
+    chip_html = ("<div class='ply-wt'><span>Weight</span><b>%s</b></div>" % wtxt) if (e["log"] and wt > 0) else ""
+    st.markdown(
+        ("<div class='ply-wrap%s'>"
+         "<div class='ply-stage %s'>%s</div>"
+         "<div class='ply-step'>Exercise %d of %d</div>"
+         "<div class='ply-line'><i style='width:%.1f%%'></i></div>"
+         "%s<div class='ply-name'>%s</div>"
+         "<div class='ply-meta'>%s</div>%s"
+         "<div class='ply-tip'>%s</div>"
+         "</div>") % (_cls, cls_st, e["st"], idx + 1, total, pct, grp_html, e["nm"], meta,
+                       chip_html, PLY_TIPS.get(e["nm"]) or TIPS.get(e["nm"], GENERIC_TIP)),
+        unsafe_allow_html=True,
+    )
+    if resting0:
+        with st.container(key="ply_rest"):
+            c1, c2 = st.columns([2, 1])
+            with c1:
+                components.html(_ply_rest_html(ply["rest_until"] - time.time()), height=78, scrolling=False)
+            with c2:
+                if st.button("Skip rest", key="ply_skiprest", use_container_width=True):
+                    ply["rest_until"] = 0
+                    st.rerun()
+    last = idx >= total - 1
+    with st.container(key="ply_bar"):
+        b1, b2, b3, b4 = st.columns(4)
+        if b1.button("Previous", key="ply_prev", use_container_width=True, disabled=(idx == 0)):
+            ply["idx"] = max(0, idx - 1)
+            ply["setno"] = 1
+            ply["rest_until"] = 0
+            st.rerun()
+        if b2.button("Skip", key="ply_skip", use_container_width=True):
+            _ply_advance(ply, idx, total)
+            st.rerun()
+        if b3.button("Done set" if e["log"] else "Done", key="ply_done", use_container_width=True, type="primary"):
+            if e["log"]:
+                ok = _ply_save_set(ply, idx, e, wt)
+            else:
+                ok = True
+            if ok:
+                if setno >= tsets:
+                    _ply_advance(ply, idx, total)
+                else:
+                    ply["setno"] = setno + 1
+                    ply["rest_until"] = time.time() + PLY_REST
+            st.rerun()
+        if b4.button("Finish" if last else "Next", key="ply_next", use_container_width=True):
+            if last:
+                ply["fin"] = True
+            else:
+                _ply_advance(ply, idx, total)
+            st.rerun()
+
+
+
+def next_plan(goal):
+    """The next training day from the plan: today if not trained yet, else the next one."""
+    today = now_local().weekday()
+    skip = 1 if today_workout() else 0
+    for i in range(7):
+        d = (today + skip + i) % 7
+        t, its = day_plan(goal, d)
+        if its:
+            return d, t, its
+    return today, "Rest", []
+
+
+def mu_next_card(title, day_name, count, streak):
+    tail = " &middot; %d day streak" % streak if streak else ""
+    st.markdown(
+        "<div class='mu-next'><div class='mu-nl'>Next workout</div>"
+        "<div class='mu-nt'>%s</div>"
+        "<div class='mu-ns'>%s &middot; %d exercises</div>"
+        "<div class='mu-nk'>%s</div></div>" % (title, day_name, count, "Ready when you are" + tail),
+        unsafe_allow_html=True,
+    )
+
+
+# ----------------------------------------------------------------- nav bar
+def top_bar():
+    try:
+        sk = streak_days()
+    except Exception:
+        sk = 0
+    badge = ("%d day%s"% (sk,""if sk == 1 else"s")) if sk else"Start today"
+    st.markdown(
+        '<div class="mu-top">'
+        '<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">'
+        '<rect x="2" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
+        '<rect x="19.5" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
+        '<rect x="5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
+        '<rect x="16.5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
+        '<rect x="8" y="10.75" width="8" height="2.5" rx="1.25" fill="#22c55e"/>'
+        '</svg>'
+        '<span class="mu-name">%s</span><span class="mu-streak">%s</span></div>'
+        % (APP_NAME, badge),
+        unsafe_allow_html=True,
+    )
+
+
+if st.session_state.get("ply_on"):
+    ply_screen()
+    st.stop()
+
+top_bar()
+
+PAGES = [
+    ("Home", "Home"),
+    ("Add Food", "Add"),
+    ("My Day", "Day"),
+    ("Progress", "Stats"),
+    ("Workout", "Train"),
+    ("Profile", "You"),
+]
+with st.container(key="mu_nav"):
+    cols = st.columns(6)
+    for i, (key, label) in enumerate(PAGES):
+        cols[i].button(
+            label,
+            key="nav_" + key,
+            on_click=go,
+            args=(key,),
+            use_container_width=True,
+            type="primary" if st.session_state.page == key else "secondary",
+        )
 
 if not st.session_state.save_ok:
     st.warning(
@@ -3390,110 +4200,115 @@ page = st.session_state.page
 
 # -------------------------------------------------------------------- HOME
 if page == "Home":
-    st.title("🏠 Home")
-    st.write("Hello, **%s**!" % st.session_state.user)
-    st.caption("Today: " + now_local().strftime("%d %B %Y"))
-    st.info("💬 " + quote_of_the_day())
+    mu_hero("Hello, %s" % st.session_state.user,
+            now_local().strftime("%A, %d %B %Y"), quote_of_the_day())
     remaining = target - eaten
-    c1, c2 = st.columns(2)
-    c1.metric("🔥 Calories eaten", "%d" % round(eaten), "of %d" % round(target), delta_color="off")
-    c2.metric("⚡ Calories left", "%d" % round(remaining) if remaining >= 0 else "0")
-    st.progress(min(1.0, eaten / target if target else 0.0))
+    mu_home_cards(eaten, target, remaining, peaten, ptarget, bmi, bmi_label(bmi))
     if remaining < 0:
         st.error("You are %d calories over today's target." % round(-remaining))
-    c3, c4 = st.columns(2)
-    c3.metric("💪 Protein eaten", "%d g" % round(peaten), "of %d g" % round(ptarget), delta_color="off")
-    c4.metric("⚖️ BMI", "%.1f" % bmi, bmi_label(bmi), delta_color="off")
-    st.progress(min(1.0, peaten / ptarget if ptarget else 0.0))
     if peaten < ptarget:
         st.info("Protein left: %d g" % round(ptarget - peaten))
     else:
-        st.success("Protein target done! 🎉")
+        st.success("Protein target done!")
+    _nx_d, _nx_t, _nx_items = next_plan(prof["goal"])
+    try:
+        _sk = streak_days()
+    except Exception:
+        _sk = 0
+    mu_next_card(_nx_t, DAY_NAMES[_nx_d], len(_nx_items), _sk)
+    if _nx_t in GROUPS:
+        if st.button("Start %s" % _nx_t, key="home_next", use_container_width=True):
+            st.session_state.mg_pick = [_nx_t]
+            st.session_state.page = "Workout"
+            st.rerun()
+    else:
+        st.button("Open Workout", key="home_next_rest", on_click=go, args=("Workout",), use_container_width=True)
     st.write("")
-    gs = goal_status(prof)
-    if gs:
-        g_start, g_cur, g_tar, g_pct = gs
-        st.subheader("🎯 Goal: %g kg to %g kg" % (g_cur, g_tar))
-        st.progress(g_pct)
-        if g_pct >= 1.0:
-            st.success("Goal reached! 🏆")
-        else:
-            st.caption("%d%% there (started at %g kg)" % (round(g_pct * 100), g_start))
-    else:
-        st.caption("🎯 Set a target weight in Profile to see your goal bar.")
-    sk = streak_days()
-    if sk > 0:
-        st.subheader("🔥 %d day streak" % sk)
-    else:
-        st.subheader("🔥 No streak yet")
-        st.caption("Log food or a workout today to start your streak.")
-    st.subheader("\u2b50 Your muscles")
-    m_totals, m_today = muscle_xp()
-    started = [m for m in MUSCLES if m_totals.get(m, 0) > 0]
-    if not started:
-        st.info("No muscle XP yet. Log a workout and every muscle you train gets its own XP and level.")
-    else:
-        seen = st.session_state.get("muscle_levels_seen")
-        if not isinstance(seen, dict):
-            seen = {}
-        total_levels = 0
-        for m in started:
-            m_xp = m_totals.get(m, 0)
-            lv_no, lv_name, lv_frac, lv_to_next, lv_next = muscle_level(m_xp)
-            total_levels += lv_no
-            st.markdown("**%s** - Level %d %s" % (m, lv_no, lv_name))
-            st.progress(lv_frac)
-            bits = "%d XP" % m_xp
-            if m_today.get(m, 0) > 0:
-                bits += " \u00b7 %d XP today" % m_today[m]
-            if lv_to_next > 0:
-                bits += " \u00b7 %d XP to Level %d" % (lv_to_next, lv_next)
+    with st.container(key="mu_progcard"):
+        gs = goal_status(prof)
+        if gs:
+            g_start, g_cur, g_tar, g_pct = gs
+            st.subheader("Goal: %g kg to %g kg"% (g_cur, g_tar))
+            st.progress(g_pct)
+            if g_pct >= 1.0:
+                st.success("Goal reached!")
             else:
-                bits += " \u00b7 top level"
-            st.caption(bits)
-            prev = seen.get(m)
-            if prev is not None and lv_no > int(prev):
-                st.success("\U0001f389 %s reached Level %d - %s!" % (m, lv_no, lv_name))
-                try:
-                    st.balloons()
-                except Exception:
-                    pass
-            seen[m] = lv_no
-        st.session_state.muscle_levels_seen = seen
-        st.caption("%d of %d muscles started \u00b7 %d levels in total."
-                   % (len(started), len(MUSCLES), total_levels))
-        not_started = [m for m in MUSCLES if m not in started]
-        if not_started:
-            st.caption("Not started yet: %s" % ", ".join(not_started))
-    with st.expander("\u2139\ufe0f How XP works"):
-        st.write("Every muscle has its own XP and level. Each different exercise you log gives that "
-                 "muscle 15 XP, up to 6 exercises per muscle in a day. Food, water, weight and "
-                 "streaks do not change levels.")
-    st.write("")
+                st.caption("%d%% there (started at %g kg)" % (round(g_pct * 100), g_start))
+        else:
+            st.caption("Set a target weight in Profile to see your goal bar.")
+        sk = streak_days()
+        if sk > 0:
+            st.subheader("%d day streak"% sk)
+        else:
+            st.subheader("No streak yet")
+            st.caption("Log food or a workout today to start your streak.")
+        st.subheader(" Your muscles")
+        m_totals, m_today = muscle_xp()
+        started = [m for m in MUSCLES if m_totals.get(m, 0) > 0]
+        if not started:
+            st.info("No muscle XP yet. Log a workout and every muscle you train gets its own XP and level.")
+        else:
+            seen = st.session_state.get("muscle_levels_seen")
+            if not isinstance(seen, dict):
+                seen = {}
+            total_levels = 0
+            for m in started:
+                m_xp = m_totals.get(m, 0)
+                lv_no, lv_name, lv_frac, lv_to_next, lv_next = muscle_level(m_xp)
+                total_levels += lv_no
+                st.markdown("**%s** - Level %d %s" % (m, lv_no, lv_name))
+                st.progress(lv_frac)
+                bits = "%d XP" % m_xp
+                if m_today.get(m, 0) > 0:
+                    bits += " \u00b7 %d XP today" % m_today[m]
+                if lv_to_next > 0:
+                    bits += " \u00b7 %d XP to Level %d" % (lv_to_next, lv_next)
+                else:
+                    bits += " \u00b7 top level"
+                st.caption(bits)
+                prev = seen.get(m)
+                if prev is not None and lv_no > int(prev):
+                    st.success(" %s reached Level %d - %s!" % (m, lv_no, lv_name))
+                    try:
+                        st.balloons()
+                    except Exception:
+                        pass
+                seen[m] = lv_no
+            st.session_state.muscle_levels_seen = seen
+            st.caption("%d of %d muscles started \u00b7 %d levels in total."
+                       % (len(started), len(MUSCLES), total_levels))
+            not_started = [m for m in MUSCLES if m not in started]
+            if not_started:
+                st.caption("Not started yet: %s" % ", ".join(not_started))
+        with st.expander("How XP works"):
+            st.write("Every muscle has its own XP and level. Each different exercise you log gives that "
+                     "muscle 15 XP, up to 6 exercises per muscle in a day. Food, water, weight and "
+                     "streaks do not change levels.")
+        st.write("")
     glasses = st.session_state.water.get(today_str(), 0)
-    st.subheader("💧 Water: %d/%d glasses" % (glasses, WATER_TARGET))
+    st.subheader("Water: %d/%d glasses"% (glasses, WATER_TARGET))
     st.progress(min(1.0, glasses / float(WATER_TARGET)))
     w1, w2 = st.columns([3, 1])
-    w1.button("💧 +1 glass", key="water_add", on_click=add_water, args=(1,), use_container_width=True)
+    w1.button("+1 glass", key="water_add", on_click=add_water, args=(1,), use_container_width=True)
     w2.button("−1", key="water_sub", on_click=add_water, args=(-1,), use_container_width=True)
     if glasses >= WATER_TARGET:
-        st.success("Water target done! 💦")
+        st.success("Water target done!")
     st.write("")
-    st.button("➕ Add food now", on_click=go, args=("Add Food",), use_container_width=True)
-    st.button("🔄 Not you? Switch user", key="switch_home", on_click=switch_user, use_container_width=True)
+    st.button("Add food now", on_click=go, args=("Add Food",), use_container_width=True)
+    st.button("Not you? Switch user", key="switch_home", on_click=switch_user, use_container_width=True)
 
 # --------------------------------------------------------------- ADD FOOD
 elif page == "Add Food":
-    st.title("➕ Add Food")
-    st.caption("💬 " + quote_for(1))
+    mu_band("Add Food")
+    st.caption(""+ quote_for(1))
     # ---- photo of the meal (AI)
-    with st.expander("📷 Photo of your meal (AI)", expanded=False):
+    with st.expander("Photo of your meal (AI)", expanded=False):
         pkey = photo_api_key()
         if not pkey:
             st.info("Photo mode is not set up yet. You can still add food by typing below.")
         else:
             st.caption("Take a photo or choose one. The AI guesses the foods and amounts.")
-            st.warning("🔒 Privacy: your photo is sent to Google AI to read the food. "
+            st.warning("Privacy: your photo is sent to Google AI to read the food."
                        "Google may keep it and may use it to improve its products. "
                        "Take food-only photos. No people, faces, names or personal papers in the picture.")
             src_mode = st.radio("Photo from", ["Camera", "Gallery"], horizontal=True, key="photo_src")
@@ -3503,7 +4318,7 @@ elif page == "Add Food":
             else:
                 img = st.file_uploader("Choose a photo", type=["jpg", "jpeg", "png", "webp"], key="photo_upl")
             if img is not None:
-                if st.button("🔍 Find the foods", use_container_width=True, key="photo_go"):
+                if st.button("Find the foods", use_container_width=True, key="photo_go"):
                     raw = img.getvalue()
                     mime = getattr(img, "type", "") or "image/jpeg"
                     if len(raw) > 7000000:
@@ -3546,11 +4361,11 @@ elif page == "Add Food":
                                  "Carbs (g)": round(g * r["c100"] / 100.0, 1),
                                  "Fat (g)": round(g * r["f100"] / 100.0, 1), "From": r["src"]})
                 if calc:
-                    st.dataframe(pd.DataFrame(calc), use_container_width=True, hide_index=True)
+                    mu_table(pd.DataFrame(calc))
                     st.caption("Untick Keep to remove an item. Change the grams if the AI guessed wrong. "
                                "These numbers are an AI estimate - check the grams.")
                     st.subheader("%d calories, %.1f g protein" % (sum(c["Calories"] for c in calc), sum(c["Protein (g)"] for c in calc)))
-                    if st.button("✅ Add to log", use_container_width=True, key="photo_add"):
+                    if st.button("Add to log", use_container_width=True, key="photo_add"):
                         new_rows = list(st.session_state.log)
                         for c in calc:
                             new_id = max([r["id"] for r in new_rows] + [0]) + 1
@@ -3597,7 +4412,7 @@ elif page == "Add Food":
             if q in cache:
                 if not cache[q]:
                     st.caption("Nothing more found online for this name.")
-            elif st.button("🌐 Search online for more", use_container_width=True, key="online_go"):
+            elif st.button("Search online for more", use_container_width=True, key="online_go"):
                 wait = 3 - (time.time() - st.session_state.get("online_last", 0))
                 if wait > 0:
                     time.sleep(wait)
@@ -3635,7 +4450,7 @@ elif page == "Add Food":
             st.caption("About %d grams in total" % round(grams))
         if food["src"] not in ("MuscleUp list", "IFCT", "USDA"):
             st.caption("Packed food data comes from other people. Check the label if you can.")
-        if st.button("✅ Add to my day", use_container_width=True):
+        if st.button("Add to my day", use_container_width=True, type="primary"):
             if qty <= 0:
                 st.error("Quantity must be more than 0.")
             else:
@@ -3662,30 +4477,29 @@ elif page == "Add Food":
 
 # ----------------------------------------------------------------- MY DAY
 elif page == "My Day":
-    st.title("📋 My Day")
-    st.caption("💬 " + quote_for(2))
+    mu_band("My Day")
+    st.caption(""+ quote_for(2))
     if not rows:
         st.info("You have not added any food today.")
-        st.button("➕ Add food", on_click=go, args=("Add Food",), use_container_width=True)
+        st.button("Add food", on_click=go, args=("Add Food",), use_container_width=True)
     else:
         df = pd.DataFrame(
             [
                 {
                     "Time": r["time"],
-                    "Food": r["food"],
-                    "Amount": "%g %s" % (r["qty"], r["unit"]),
+                    "Food": "%s (%g %s)" % (r["food"], r["qty"], r["unit"]),
                     "Calories": round(r["kcal"]),
-                    "Protein (g)": round(r["protein"], 1),
+                    "Protein": round(r["protein"], 1),
                 }
                 for r in rows
             ]
         )
-        st.dataframe(df, use_container_width=True, hide_index=True)
-        st.metric("Total calories", "%d" % round(eaten), "target %d" % round(target), delta_color="off")
-        st.metric("Total protein", "%d g" % round(peaten), "target %d g" % round(ptarget), delta_color="off")
+        mu_table(df)
+        stat_card("Total calories", "%d" % round(eaten), "target %d" % round(target), None, st)
+        stat_card("Total protein", "%d g" % round(peaten), "target %d g" % round(ptarget), None, st)
         st.divider()
         st.subheader("Remove food")
-        if st.button("↩️ Undo last item", use_container_width=True):
+        if st.button("Undo last item", use_container_width=True):
             last_id = rows[-1]["id"]
             new_rows = [r for r in st.session_state.log if r["id"] != last_id]
             if save_log(new_rows):
@@ -3694,7 +4508,7 @@ elif page == "My Day":
                 st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
         labels = {r["id"]: "%s  %s  (%s %g %s, %d cal)" % (r["time"], r["food"], "", r["qty"], r["unit"], round(r["kcal"])) for r in rows}
         pick = st.selectbox("Or choose one to delete", list(labels.keys()), format_func=lambda i: labels[i])
-        if st.button("🗑️ Delete this item", use_container_width=True):
+        if st.button("Delete this item", use_container_width=True):
             new_rows = [r for r in st.session_state.log if r["id"] != pick]
             if save_log(new_rows):
                 st.session_state.log = new_rows
@@ -3709,7 +4523,7 @@ elif page == "My Day":
 
 # ---------------------------------------------------------------- WORKOUT
 elif page == "Workout":
-    st.title("🏋️ Workout")
+    mu_band("Workout")
 
     def is_cardio(name):
         return name in EXERCISES and EXERCISES[name]["cardio"]
@@ -3756,7 +4570,7 @@ elif page == "Workout":
         st.session_state.mg_pick = default_groups
     st.caption("%s, goal: %s" % (now_local().strftime("%A"), prof["goal"]))
     if not st.session_state.guide_started:
-        st.info("💬 " + quote_for(5))
+        st.info(""+ quote_for(5))
 
     wrows = today_workout()
     items = st.session_state.get("guide_items", []) if st.session_state.guide_started else []
@@ -3764,12 +4578,12 @@ elif page == "Workout":
     # ---------- guided workout
     if not st.session_state.guide_started:
         if not sched_items:
-            st.subheader("😴 Rest day")
+            st.subheader("Rest day")
             st.info("Today is a rest day in your plan. Walk, stretch and sleep well. You can still pick muscles below and train if you want.")
         else:
             st.subheader("Today in your plan: %s" % title)
         picked = st.multiselect("What do you want to train today? (pick 1 to 3)", GROUPS, key="mg_pick")
-        no_gym = st.checkbox("🏠 No gym today? Use no-equipment exercises (hostel room)", key="no_gym")
+        no_gym = st.checkbox("No gym today? Use no-equipment exercises (hostel room)", key="no_gym")
         chosen = [g for g in GROUPS if g in picked]
         sel_items = plan_for_groups(prof["goal"], chosen, no_gym)
         too_many = len(chosen) > 3
@@ -3783,23 +4597,24 @@ elif page == "Workout":
                 st.markdown("**%s**" % g)
                 last_g = g
             if is_cardio(nm):
-                st.write("%d. %s - %d min" % (n, nm, rn))
+                ex_row(n, nm, "%d min" % rn)
             else:
-                st.write("%d. %s - %d x %s" % (n, nm, sn, reps_text(nm, rn)))
-        if st.button("▶️ Start workout", use_container_width=True, type="primary", disabled=(not chosen or too_many)):
-            st.session_state.guide_items = sel_items
-            st.session_state.guide_nogym = bool(no_gym)
+                ex_row(n, nm, "%d x %s" % (sn, reps_text(nm, rn)))
+        if st.button("Start workout", use_container_width=True, type="primary", disabled=(not chosen or too_many)):
             st.session_state.guide_run = st.session_state.get("guide_run", 0) + 1
             st.session_state.celebrated = False
-            st.session_state.guide_started = True
-            st.session_state.guide_idx = 0
+            ply_start(sel_items, bool(no_gym), plan_name="%s workout" % (chosen[0] if len(chosen) == 1 else "Gym"))
             rerun_now()
+        if st.button("7 minute home workout, no equipment", key="home7", use_container_width=True):
+            ply_start(HOME7, True, plan_name="7 minute home workout", timed=True)
+            rerun_now()
+        st.caption("The 7 minute one needs no gym: 2 warm up moves, 7 exercises, 2 stretches.")
     else:
         total = len(items)
         idx = st.session_state.guide_idx
         if idx >= total:
-            st.success("🎉 Workout complete! Great job.")
-            st.markdown("### 🏆 " + celebrate_line())
+            st.success("Workout complete! Great job.")
+            st.markdown("###"+ celebrate_line())
             if wrows and not st.session_state.get("celebrated", False):
                 st.session_state.celebrated = True
                 st.balloons()
@@ -3808,13 +4623,13 @@ elif page == "Workout":
                 st.write("You skipped everything today. That is okay. Try again tomorrow.")
             for r in wrows:
                 if is_cardio(r["exercise"]):
-                    st.write("✅ %s - %d min" % (r["exercise"], r["reps"]))
+                    st.write("%s - %d min"% (r["exercise"], r["reps"]))
                 else:
                     wtxt = "body weight" if r["weight"] == 0 else "%g kg" % r["weight"]
-                    st.write("✅ %s - %d x %s, %s" % (r["exercise"], r["sets"], reps_text(r["exercise"], r["reps"]), wtxt))
+                    st.write("%s - %d x %s, %s"% (r["exercise"], r["sets"], reps_text(r["exercise"], r["reps"]), wtxt))
             if wrows:
                 kc = estimate_kcal(wrows, prof["weight"])
-                st.subheader("🔥 You burned about %d kcal today" % kc)
+                st.subheader("You burned about %d kcal today"% kc)
                 st.caption("Estimate only. Real numbers depend on your body and effort.")
                 grp_list = []
                 for it in items:
@@ -3828,11 +4643,11 @@ elif page == "Workout":
                         current = r["rating"]
                 rc1, rc2, rc3 = st.columns(3)
                 chosen_rating = ""
-                if rc1.button("😄 Easy", key="rate_easy", use_container_width=True):
+                if rc1.button("Easy", key="rate_easy", use_container_width=True):
                     chosen_rating = "Easy"
-                if rc2.button("👌 Just right", key="rate_ok", use_container_width=True):
+                if rc2.button("Just right", key="rate_ok", use_container_width=True):
                     chosen_rating = "Just right"
-                if rc3.button("🥵 Too hard", key="rate_hard", use_container_width=True):
+                if rc3.button("Too hard", key="rate_hard", use_container_width=True):
                     chosen_rating = "Too hard"
                 if chosen_rating:
                     new_r = [r for r in st.session_state.ratings if not (r["date"] == today_str() and r["groups"] == grp_key)]
@@ -3846,7 +4661,7 @@ elif page == "Workout":
                     st.info("Thanks! Got it. If you hit all your reps, weights will keep going up.")
                 elif current == "Just right":
                     st.info("Thanks! Got it. Perfect level, keep going.")
-            if st.button("🔁 Start again", use_container_width=True):
+            if st.button("Start again", use_container_width=True):
                 st.session_state.celebrated = False
                 st.session_state.guide_started = False
                 st.session_state.guide_idx = 0
@@ -3855,7 +4670,7 @@ elif page == "Workout":
             nm, tsets, treps, grp = items[idx]
             st.subheader("Exercise %d of %d" % (idx + 1, total))
             st.caption("Muscle group: %s" % grp)
-            st.info("💬 " + quote_for(6 + idx))
+            st.info(""+ quote_for(6 + idx))
             st.progress(idx / float(total))
             st.markdown("## " + nm)
             exercise_visual(nm)
@@ -3882,41 +4697,41 @@ elif page == "Workout":
                     )
                     sug, sug_hint = suggest_weight(nm, prof["weight"], tsets, treps, st.session_state.workout, holds)
                 if sug > 0:
-                    st.write("💡 **Suggested: %g kg** - %s" % (sug, sug_hint))
+                    st.write("**Suggested: %g kg** - %s"% (sug, sug_hint))
                 else:
-                    st.write("💡 **Suggested: body weight** - %s" % sug_hint)
+                    st.write("**Suggested: body weight** - %s"% sug_hint)
                 st.caption("General guide only, not coaching. Stop if you feel pain.")
                 g_wt = st.number_input("Weight in kg (0 = body weight)", min_value=0.0, max_value=500.0, value=float(sug), step=2.5, key="g_wt_" + k)
             if is_cardio(nm):
-                show_timer("⏱️ Exercise timer: " + nm, treps * 60, [treps * 60, 300, 600, 1200])
+                show_timer("Exercise timer:"+ nm, treps * 60, [treps * 60, 300, 600, 1200])
             elif nm in TIMED:
-                show_timer("⏱️ Hold timer: " + nm, treps, [treps, 30, 45, 60])
+                show_timer("Hold timer:"+ nm, treps, [treps, 30, 45, 60])
             else:
-                show_timer("😮‍💨 Rest timer (press Start after your set)", 60, [30, 60, 90, 120])
+                show_timer("Rest timer (press Start after your set)", 60, [30, 60, 90, 120])
             b1, b2 = st.columns(2)
-            if b1.button("✅ Done - next", use_container_width=True, type="primary", key="g_done_" + k):
+            if b1.button("Done - next", use_container_width=True, type="primary", key="g_done_"+ k):
                 _ok = True
                 if g_reps > 0 and g_sets > 0:
                     _ok = save_entry(nm, g_sets, g_reps, g_wt)
                 if _ok:
                     st.session_state.guide_idx = idx + 1
                     rerun_now()
-            if b2.button("⏭️ Skip", use_container_width=True, key="g_skip_" + k):
+            if b2.button("⏭ Skip", use_container_width=True, key="g_skip_"+ k):
                 st.session_state.guide_idx = idx + 1
                 rerun_now()
-            if st.button("⏹️ Stop workout", key="g_stop_" + k, use_container_width=True):
+            if st.button("⏹ Stop workout", key="g_stop_"+ k, use_container_width=True):
                 st.session_state.guide_idx = total
                 rerun_now()
 
     # ---------- timer when no exercise is open
     guide_open = st.session_state.guide_started and st.session_state.guide_idx < len(items)
     if not guide_open:
-        with st.expander("⏱️ Rest / exercise timer"):
-            show_timer("⏱️ Timer", 60, [30, 60, 90, 120])
+        with st.expander("Rest / exercise timer"):
+            show_timer("Timer", 60, [30, 60, 90, 120])
 
     # ---------- extra exercise (manual)
     st.divider()
-    with st.expander("➕ Add extra exercise"):
+    with st.expander("Add extra exercise"):
         q = st.text_input("Type the exercise name (example: bench, squat, run)", key="wo_q").strip().lower()
         names = sorted(EXERCISES.keys())
         if q:
@@ -3938,7 +4753,7 @@ elif page == "Workout":
                 sets = c1.number_input("Sets", min_value=1, max_value=20, value=3, step=1, key="wo_sets")
                 reps = c2.number_input("Reps in each set", min_value=1, max_value=500, value=10, step=1, key="wo_reps")
                 wt = st.number_input("Weight in kg (0 = body weight)", min_value=0.0, max_value=500.0, value=0.0, step=2.5, key="wo_wt")
-            if st.button("✅ Add to today's workout", use_container_width=True):
+            if st.button("Add to today's workout", use_container_width=True):
                 if save_entry(ex_name, sets, reps, wt):
                     st.success("Added: %s" % ex_name)
                     rerun_now()
@@ -3960,10 +4775,10 @@ elif page == "Workout":
                 for r in wrows
             ]
         )
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        mu_table(df)
         total_sets = sum(r["sets"] for r in wrows if not is_cardio(r["exercise"]))
         st.caption("%d exercises, %d sets in total" % (len(wrows), total_sets))
-        if st.button("↩️ Undo last exercise", use_container_width=True):
+        if st.button("Undo last exercise", use_container_width=True):
             last_id = wrows[-1]["id"]
             new_rows = [r for r in st.session_state.workout if r["id"] != last_id]
             if save_workout(new_rows):
@@ -3971,7 +4786,7 @@ elif page == "Workout":
                 rerun_now()
         wlabels = {r["id"]: "%s  %s" % (r["time"], r["exercise"]) for r in wrows}
         wpick = st.selectbox("Or choose one to delete", list(wlabels.keys()), format_func=lambda i: wlabels[i], key="wo_del")
-        if st.button("🗑️ Delete this exercise", use_container_width=True):
+        if st.button("Delete this exercise", use_container_width=True):
             new_rows = [r for r in st.session_state.workout if r["id"] != wpick]
             if save_workout(new_rows):
                 st.session_state.workout = new_rows
@@ -3979,20 +4794,23 @@ elif page == "Workout":
 
     # ---------- weekly plan
     st.divider()
-    st.subheader("📅 Weekly plan")
+    st.subheader("Weekly plan")
     st.caption("Plan for your goal: %s (change it in Profile)" % prof["goal"])
+    _today_i = datetime.now().weekday()
+    _rows = []
     for d in range(7):
         t, its = day_plan(prof["goal"], d)
-        if its:
-            st.write("**%s - %s:** %s" % (DAY_NAMES[d], t, ", ".join(x[0] for x in its)))
-        else:
-            st.write("**%s - %s**" % (DAY_NAMES[d], t))
+        _ex = ", ".join(x[0] for x in its) if its else "Rest day. No training."
+        _cls = "mu-plan-row mu-today" if d == _today_i else "mu-plan-row"
+        _rows.append("<div class='%s'><div class='mu-plan-d'>%s<span>%s</span></div>"
+                     "<div class='mu-plan-ex'>%s</div></div>" % (_cls, DAY_NAMES[d], t, _ex))
+    st.markdown("<div class='mu-plan'>" + "".join(_rows) + "</div>", unsafe_allow_html=True)
     st.write(PLAN_TIPS.get(prof["goal"], ""))
 
 # --------------------------------------------------------------- PROGRESS
 elif page == "Progress":
-    st.title("📈 Progress")
-    st.caption("💬 " + quote_for(3))
+    mu_band("Progress")
+    st.caption(""+ quote_for(3))
     # one row per day from the whole log
     daily = {}
     for r in st.session_state.log:
@@ -4004,8 +4822,8 @@ elif page == "Progress":
     )
     st.subheader("Today")
     c1, c2 = st.columns(2)
-    c1.metric("Calories", "%d" % round(eaten), "target %d" % round(target), delta_color="off")
-    c2.metric("Protein", "%d g" % round(peaten), "target %d g" % round(ptarget), delta_color="off")
+    stat_card("Calories", "%d" % round(eaten), "target %d" % round(target), None, c1)
+    stat_card("Protein", "%d g" % round(peaten), "target %d g" % round(ptarget), None, c2)
 
     def last_days(n):
         # last n days including today, missing days = 0
@@ -4025,7 +4843,7 @@ elif page == "Progress":
             if nm_ in EXERCISES and not EXERCISES[nm_]["cardio"] and r["weight"] > 0:
                 if nm_ not in best or r["weight"] > best[nm_][0]:
                     best[nm_] = (r["weight"], r["date"])
-        st.subheader("🏆 Personal records")
+        st.subheader("Personal records")
         if not best:
             st.caption("Log a workout with weight to see your best lifts here.")
         else:
@@ -4036,22 +4854,22 @@ elif page == "Progress":
     try:
         week_days = set((now_local().date() - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7))
         wo_days = set(r["date"] for r in st.session_state.workout if r["date"] in week_days)
-        st.metric("🏋️ Workouts this week", "%d day%s" % (len(wo_days), "" if len(wo_days) == 1 else "s"))
+        stat_card("Workouts this week","%d day%s"% (len(wo_days),""if len(wo_days) == 1 else"s"), None, None, st)
     except Exception:
         pass
     st.subheader("Last 7 days")
     if all_days.empty:
         st.info("No food saved yet. Add food and come back.")
     else:
-        st.bar_chart(wk.set_index("Date")[["Calories"]])
-        st.bar_chart(wk.set_index("Date")[["Protein (g)"]])
+        st.bar_chart(wk.set_index("Date")[["Calories"]], color="#22c55e")
+        st.bar_chart(wk.set_index("Date")[["Protein (g)"]], color="#22c55e")
         used = wk[wk["_has"]]
         if len(used) > 0:
             avg_k = used["Calories"].mean()
             avg_p = used["Protein (g)"].mean()
             a1, a2 = st.columns(2)
-            a1.metric("Average calories", "%d" % round(avg_k), "on %d days with food" % len(used), delta_color="off")
-            a2.metric("Average protein", "%d g" % round(avg_p))
+            stat_card("Average calories", "%d" % round(avg_k), "on %d days with food" % len(used), None, a1)
+            stat_card("Average protein", "%d g" % round(avg_p), None, None, a2)
         # streak: days in a row (ending today or yesterday) with food logged
         streak = 0
         day = now_local().date()
@@ -4060,24 +4878,24 @@ elif page == "Progress":
         while day.strftime("%Y-%m-%d") in daily and streak < 3650:
             streak += 1
             day = day - timedelta(days=1)
-        st.metric("🔥 Logging streak", "%d day%s" % (streak, "" if streak == 1 else "s"))
+        stat_card("Logging streak","%d day%s"% (streak,""if streak == 1 else"s"), None, None, st)
         hit = sum(1 for k, v in daily.items() if v["protein"] >= ptarget)
         st.caption("Days you reached your protein target: %d" % hit)
 
         st.subheader("Last 30 days")
         mo = last_days(30)
-        st.line_chart(mo.set_index("Date")[["Calories"]])
-        st.line_chart(mo.set_index("Date")[["Protein (g)"]])
+        st.line_chart(mo.set_index("Date")[["Calories"]], color="#22c55e")
+        st.line_chart(mo.set_index("Date")[["Protein (g)"]], color="#22c55e")
 
         st.subheader("Past days")
-        st.dataframe(all_days.iloc[::-1].reset_index(drop=True), use_container_width=True, hide_index=True)
+        mu_table(all_days.iloc[::-1].reset_index(drop=True))
 
     st.divider()
-    st.subheader("⚖️ Body weight")
+    st.subheader("Body weight")
     w1, w2 = st.columns(2)
     wdate = w1.date_input("Date", value=now_local().date())
     wval = w2.number_input("Weight (kg)", min_value=25.0, max_value=250.0, value=float(prof["weight"]), step=0.1)
-    if st.button("💾 Save weight", use_container_width=True):
+    if st.button("Save weight", use_container_width=True):
         key = wdate.strftime("%Y-%m-%d")
         rows_w = [r for r in st.session_state.weights if r["date"] != key]
         rows_w.append({"date": key, "weight": round(float(wval), 1)})
@@ -4103,31 +4921,31 @@ elif page == "Progress":
         first, lastw = ws[0], ws[-1]
         diff = lastw["weight"] - first["weight"]
         m1, m2 = st.columns(2)
-        m1.metric("Latest weight", "%.1f kg" % lastw["weight"], lastw["date"], delta_color="off")
-        m2.metric("Change since first", "%+.1f kg" % diff, "first: %.1f kg" % first["weight"], delta_color="off")
+        stat_card("Latest weight", "%.1f kg" % lastw["weight"], lastw["date"], None, m1)
+        stat_card("Change since first", "%+.1f kg" % diff, "first: %.1f kg" % first["weight"], None, m2)
         if len(ws) >= 2:
             wdf = pd.DataFrame(ws)
             wdf["date"] = pd.to_datetime(wdf["date"])
-            st.line_chart(wdf.set_index("date")[["weight"]])
+            st.line_chart(wdf.set_index("date")[["weight"]], color="#22c55e")
         else:
             st.caption("Add one more weight on another day to see the line chart.")
         with st.expander("All weights"):
-            st.dataframe(pd.DataFrame(ws[::-1]), use_container_width=True, hide_index=True)
-        if st.button("↩️ Delete latest weight", use_container_width=True):
+            mu_table(pd.DataFrame(ws[::-1]))
+        if st.button("Delete latest weight", use_container_width=True):
             new_w = ws[:-1]
             if save_weights(new_w):
                 st.session_state.weights = new_w
                 st.rerun() if hasattr(st, "rerun") else st.experimental_rerun()
 
     st.divider()
-    st.subheader("📏 Body measurements (cm)")
+    st.subheader("Body measurements (cm)")
     m_date = st.date_input("Measurement date", value=now_local().date(), key="m_date")
     mc1, mc2, mc3 = st.columns(3)
     m_chest = mc1.number_input("Chest", min_value=0.0, max_value=250.0, value=0.0, step=0.5, key="m_chest")
     m_waist = mc2.number_input("Waist", min_value=0.0, max_value=250.0, value=0.0, step=0.5, key="m_waist")
     m_arms = mc3.number_input("Arms", min_value=0.0, max_value=100.0, value=0.0, step=0.5, key="m_arms")
     st.caption("Leave a box at 0 if you did not measure it.")
-    if st.button("💾 Save measurements", use_container_width=True):
+    if st.button("Save measurements", use_container_width=True):
         if m_chest <= 0 and m_waist <= 0 and m_arms <= 0:
             st.error("Type at least one measurement.")
         else:
@@ -4146,16 +4964,16 @@ elif page == "Progress":
         for col, key_, label in ((mm1, "chest", "Chest"), (mm2, "waist", "Waist"), (mm3, "arms", "Arms")):
             vals = [r[key_] for r in ms if r[key_] > 0]
             if vals:
-                col.metric(label, "%g cm" % vals[-1], "%+.1f since first" % (vals[-1] - vals[0]), delta_color="off")
+                stat_card(label, "%g cm" % vals[-1], "%+.1f since first" % (vals[-1] - vals[0]), None, col)
             else:
-                col.metric(label, "-")
+                stat_card(label, "-", None, None, col)
         with st.expander("All measurements"):
-            st.dataframe(pd.DataFrame(ms[::-1]), use_container_width=True, hide_index=True)
+            mu_table(pd.DataFrame(ms[::-1]))
 
 # ---------------------------------------------------------------- PROFILE
 else:
-    st.title("👤 Profile")
-    st.caption("💬 " + quote_for(4))
+    mu_band("Profile")
+    st.caption(""+ quote_for(4))
     c1, c2 = st.columns(2)
     age = c1.number_input("Age (years)", min_value=10, max_value=90, value=int(prof["age"]), step=1)
     gender = c2.selectbox("Gender", ["Male", "Female"], index=0 if prof["gender"] == "Male" else 1)
@@ -4172,7 +4990,7 @@ else:
     activity = st.selectbox("How active are you?", act_list, index=act_list.index(prof["activity"]))
     goal_list = list(GOALS.keys())
     goal = st.selectbox("Your goal", goal_list, index=goal_list.index(prof["goal"]))
-    if st.button("💾 Save profile", use_container_width=True):
+    if st.button("Save profile", use_container_width=True, type="primary"):
         newp = {
             "age": int(age),
             "gender": gender,
@@ -4213,12 +5031,16 @@ else:
     st.divider()
     st.subheader("Your numbers")
     c5, c6 = st.columns(2)
-    c5.metric("⚖️ BMI", "%.1f" % bmi, bmi_label(bmi), delta_color="off")
-    c6.metric("🔥 BMR", "%d cal" % round(bmr))
+    stat_card("BMI","%.1f"% bmi, bmi_label(bmi), None, c5)
+    stat_card("BMR","%d cal"% round(bmr), None, None, c6)
     c7, c8 = st.columns(2)
-    c7.metric("🎯 Daily calories", "%d" % round(target))
-    c8.metric("💪 Daily protein", "%d g" % round(ptarget), "max %d g" % round(pmax), delta_color="off")
-    st.caption("Protein: %d g target, %d g max. That is 1.2x to 1.6x of %g kg, from your %s."
-               % (round(ptarget), round(pmax), protein_reference_weight(prof), body_type(prof).lower()))
-    st.button("🔄 Not you? Switch user", key="switch_profile", on_click=switch_user, use_container_width=True)
+    stat_card("Daily calories","%d"% round(target), None, None, c7)
+    stat_card("Daily protein","%d g"% round(ptarget),"max %d g"% round(pmax), None, c8, show_ring=False)
+    _lo, _hi = protein_band(prof)
+    st.caption("Protein: %d g target, %d g max. That is %gx to %gx of %g kg, from your %s "
+               "and your goal to %s."
+               % (round(ptarget), round(pmax), _lo, _hi, protein_reference_weight(prof),
+                  body_type(prof).lower(),
+                  GOAL_PHRASE.get(str(prof.get("goal", "")).strip(), str(prof.get("goal", "")).lower())))
+    st.button("Not you? Switch user", key="switch_profile", on_click=switch_user, use_container_width=True)
     st.caption("BMR = calories your body burns at rest. Daily calories = BMR x activity, then goal added or removed. These are estimates.")
