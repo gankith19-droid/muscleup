@@ -1,4 +1,4 @@
-# diet_app.py  (version 45)  - run with:  streamlit run diet_app.py
+# diet_app.py  (version 50)  - run with:  streamlit run diet_app.py
 # 6 pages: Home, Add Food, My Day, Progress, Workout, Profile. 
 import csv
 import glob
@@ -118,6 +118,78 @@ def invite_remember(code):
         return False
 
 
+USER_COOKIE = "mu_user"
+USER_COOKIE_DAYS = 3650
+
+
+def cookie_user_get():
+    """The name this device remembers, or "" when there is none."""
+    cm = invite_cookie_manager()
+    if cm is None:
+        return ""
+    try:
+        val = cm.get(cookie=USER_COOKIE)
+    except Exception:
+        return ""
+    if isinstance(val, dict):
+        val = val.get(USER_COOKIE) or val.get("value") or ""
+    try:
+        return clean_name(val or "")
+    except Exception:
+        return ""
+
+
+def cookie_user_set(name):
+    """Remember the name on this device. False when the browser refuses."""
+    cm = invite_cookie_manager()
+    if cm is None:
+        return False
+    try:
+        cm.set(USER_COOKIE, str(name), max_age=USER_COOKIE_DAYS * 24 * 3600, path="/")
+        return True
+    except Exception:
+        pass
+    try:
+        cm.set(USER_COOKIE, str(name), path="/")
+        return True
+    except Exception:
+        return False
+
+
+def cookie_user_clear():
+    cm = invite_cookie_manager()
+    if cm is None:
+        return
+    try:
+        cm.delete(USER_COOKIE, path="/")
+        return
+    except Exception:
+        pass
+    try:
+        cm.remove(USER_COOKIE)
+    except Exception:
+        pass
+
+
+def claim_name(name):
+    """True = the name is free and now yours, False = already taken.
+    Raises when the check itself failed, so a failure is never read as free."""
+    slug_ = make_slug(name)
+    if supa_on():
+        return db_create(slug_, "name", {"name": clean_name(name),
+                                         "since": now_local().isoformat(timespec="seconds")})
+    name_file = os.path.join(BASE_DIR, "diet_name_%s.json" % slug_)
+    if os.path.exists(name_file):
+        return False
+    try:
+        with open(name_file, "w", encoding="utf-8") as f:
+            json.dump({"name": clean_name(name),
+                       "since": now_local().isoformat(timespec="seconds")}, f)
+        return True
+    except Exception:
+        return False
+
+
 def invite_ok():
     if not INVITE_CODES:
         return True
@@ -189,6 +261,7 @@ _BANDS = {
     "Workout": ("b1", "72% 45%", "Today's training"),
     "Progress": ("b2", "28% 45%", "Your numbers over time"),
     "Profile": ("b1", "center 62%", "Your details and targets"),
+    "Set up": ("b2", "center 45%", "Four short steps, then you are in"),
 }
 
 
@@ -373,7 +446,7 @@ li[role="option"]:hover{background:#1f2833 !important;}
 [data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important; gap:10px !important;}
 [data-testid="stHorizontalBlock"]>div{min-width:0 !important;}
 /* floating tab bar */
-.st-key-mu_nav{position:fixed; left:12px; right:12px; bottom:12px; z-index:9999; background:rgba(17,22,29,.78); backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%); border:1px solid rgba(255,255,255,.08); border-radius:22px; padding:6px 6px calc(6px + env(safe-area-inset-bottom)); box-shadow:0 24px 50px -20px rgba(0,0,0,.9);}
+.st-key-mu_nav{position:fixed; left:50%; transform:translateX(-50%); width:min(calc(100% - 24px), 620px); bottom:12px; z-index:9999; background:rgba(17,22,29,.78); backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%); border:1px solid rgba(255,255,255,.08); border-radius:22px; padding:6px 6px calc(6px + env(safe-area-inset-bottom)); box-shadow:0 24px 50px -20px rgba(0,0,0,.9);}
 .st-key-mu_nav div[data-testid="stHorizontalBlock"]{gap:0 !important; flex-wrap:nowrap !important; align-items:stretch !important;}
 .st-key-mu_nav div[data-testid="stHorizontalBlock"]>div{width:auto !important; flex:1 1 0 !important; min-width:0 !important;}
 .st-key-mu_nav .stButton>button{background:transparent !important; border:0 !important; box-shadow:none !important; min-height:52px; padding:6px 0 4px; color:#78838f; font-size:10px; line-height:1.1; border-radius:16px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;}
@@ -424,6 +497,12 @@ V43_CSS = """<style>
 .mu-hero .mu-kick{font-size:10.5px; letter-spacing:.20em; text-transform:uppercase; color:#ffcfae; font-weight:700; margin-bottom:10px;}
 .mu-hero .mu-hello{font-size:30px !important; font-weight:800 !important; letter-spacing:-.035em !important; line-height:1.08 !important; color:#fff !important;}
 .mu-hero .mu-date{font-size:13px !important; color:rgba(255,255,255,.70) !important; margin-top:7px !important;}
+.mu-auth{padding:58px 0 26px; text-align:center;}
+.mu-auth .mu-brand{margin:0 0 34px;}
+.mu-auth .a-h{font-size:30px; font-weight:800; letter-spacing:-.035em; line-height:1.08; color:#fff;}
+.mu-auth .a-s{margin:12px auto 0; max-width:300px; font-size:13.5px; line-height:1.5; color:rgba(255,255,255,.58);}
+.ob-k{font-size:10.5px; letter-spacing:.20em; text-transform:uppercase; color:#c9f56d; font-weight:700;}
+.ob-h{font-size:27px; font-weight:800; letter-spacing:-.035em; line-height:1.1; color:#fff; margin-top:8px; padding-bottom:18px;}
 .mu-hero .mu-quote{display:none !important;}
 .mu-grid2{display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:-52px 0 0; position:relative; z-index:3;}
 /* page band */
@@ -451,17 +530,29 @@ st.markdown(V43_CSS, unsafe_allow_html=True)
 
 
 
+BRAND_SVG = (
+    '<svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true">'
+    '<rect x="2" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
+    '<rect x="19.5" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
+    '<rect x="5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
+    '<rect x="16.5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
+    '<rect x="8" y="10.75" width="8" height="2.5" rx="1.25" fill="#22c55e"/>'
+    '</svg>'
+)
+
+
 def mu_brand():
+    st.markdown('<div class="mu-brand">' + BRAND_SVG +
+                '<span class="mu-name">%s</span></div>' % APP_NAME,
+                unsafe_allow_html=True)
+
+
+def mu_auth(title, sub):
+    """Centred brand + headline for the two screens before the app opens."""
     st.markdown(
-        '<div class="mu-brand">'
-        '<svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true">'
-        '<rect x="2" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
-        '<rect x="19.5" y="9.5" width="2.5" height="5" rx="1" fill="#22c55e"/>'
-        '<rect x="5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
-        '<rect x="16.5" y="7" width="2.5" height="10" rx="1" fill="#22c55e"/>'
-        '<rect x="8" y="10.75" width="8" height="2.5" rx="1.25" fill="#22c55e"/>'
-        '</svg>'
-        '<span class="mu-name">%s</span></div>' % APP_NAME,
+        '<div class="mu-auth"><div class="mu-brand">' + BRAND_SVG +
+        '<span class="mu-name">%s</span></div>'
+        '<div class="a-h">%s</div><div class="a-s">%s</div></div>' % (APP_NAME, title, sub),
         unsafe_allow_html=True,
     )
 
@@ -2164,60 +2255,20 @@ def write_user_param(name):
         pass  # old Streamlit: person is remembered for this session only
 
 
-# ------------------------------------------------------------------ PIN login
-PIN_MAX_FAILS = 5
-PIN_LOCK_MINUTES = 15
-
-
-def pin_path(slug):
-    return os.path.join(BASE_DIR, "diet_pin_%s.json" % slug)
-
-
-def hash_pin(pin, salt):
-    return hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"), str(salt).encode("utf-8"), 60000).hex()
-
-
-def read_pin_record(slug_):
-    if supa_on():
-        rec = db_load(slug_, "pin")  # raises if the read failed
-        if isinstance(rec, dict) and rec.get("hash") and rec.get("salt"):
-            return rec
-        return None
-    try:
-        if os.path.exists(pin_path(slug_)):
-            with open(pin_path(slug_), "r", encoding="utf-8") as f:
-                rec = json.load(f)
-            if isinstance(rec, dict) and rec.get("hash") and rec.get("salt"):
-                return rec
-    except Exception:
-        pass
-    return st.session_state.get("pin_mem", {}).get(slug_)
-
-def write_pin_record(slug_, rec):
-    if supa_on():
-        db_save(slug_, "pin", rec)  # raises on failure; callers decide
-        return
-    try:
-        with open(pin_path(slug_), "w", encoding="utf-8") as f:
-            json.dump(rec, f)
-        return
-    except Exception:
-        pass
-    mem = st.session_state.get("pin_mem", {})
-    mem[slug_] = rec
-    st.session_state.pin_mem = mem
-
-def choose_user(name):
+def choose_user(name, remember=True):
     name = clean_name(name)
     if not make_slug(name):
         return False
     st.session_state.user = name
     st.session_state.auth_name = ""
     write_user_param(name)
+    if remember:
+        st.session_state.name_mem_fail = not cookie_user_set(name)
     return True
 
 
 def switch_user():
+    cookie_user_clear()
     st.session_state.user = ""
     st.session_state.auth_name = ""
     st.session_state.loaded_slug = ""
@@ -2263,7 +2314,7 @@ def _read_dates(path):
 
 def admin_stats():
     slugs = set()
-    for pat, pre in (("diet_profile_*.json", "diet_profile_"), ("diet_pin_*.json", "diet_pin_"),
+    for pat, pre in (("diet_profile_*.json", "diet_profile_"),
                      ("diet_log_*.csv", "diet_log_"), ("diet_workout_*.csv", "diet_workout_")):
         for p in glob.glob(os.path.join(BASE_DIR, pat)):
             b = os.path.basename(p)
@@ -2272,11 +2323,9 @@ def admin_stats():
     rows = []
     for sl in sorted(slugs):
         name = sl
-        has_pin = False
         try:
-            with open(pin_path(sl), "r", encoding="utf-8") as f:
+            with open(os.path.join(BASE_DIR, "diet_profile_%s.json" % sl), "r", encoding="utf-8") as f:
                 pr = json.load(f)
-            has_pin = True
             if pr.get("name"):
                 name = pr["name"]
         except Exception:
@@ -2295,11 +2344,11 @@ def admin_stats():
             day = day - timedelta(days=1)
         rows.append({"Name": name, "Last active": max(alld) if alld else "-", "Streak (days)": n,
                      "Workout days": len(set(work)), "Workout entries": len(work),
-                     "Days with food": len(set(food)), "PIN set": "yes" if has_pin else "no"})
+                     "Days with food": len(set(food))})
     return rows
 
 
-if st.session_state.get("admin_mode") and not st.session_state.user:
+if st.session_state.get("admin_mode"):
     st.title("Admin")
     if not ADMIN_PIN:
         st.error("Admin is off. Set admin_pin in Streamlit Secrets to turn it on.")
@@ -2359,18 +2408,23 @@ if st.session_state.get("admin_mode") and not st.session_state.user:
     st.button("Close admin", key="admin_close", on_click=lambda: st.session_state.update(admin_mode=""))
     st.stop()
 
+# ---------------------------------------------------------------- who is this
+# One invite code per device, then a name. No PIN anywhere on this path.
 if not st.session_state.user:
-    # a name in the web address only fills in the name. The PIN is still needed once per session.
-    if not st.session_state.auth_name:
-        remembered = read_user_param()
-        if remembered and make_slug(remembered):
-            st.session_state.auth_name = remembered
+    _remembered = read_user_param() or cookie_user_get()
+    if _remembered and make_slug(_remembered):
+        choose_user(_remembered, remember=False)
+    elif not st.session_state.get("cookie_pass") and not read_user_param():
+        # the cookie helper needs one pass before it can hand back its value
+        st.session_state.cookie_pass = True
+        if invite_cookie_manager() is not None:
+            rerun_app()
 
 if not st.session_state.user:
-    mu_brand()
     if not invite_ok():
-        st.write("MuscleUp is invite only. Type your invite code to start.")
-        typed_key = st.text_input("Invite code", max_chars=30, key="invite_in")
+        mu_auth("Invite only", "Type the code your friend gave you to start.")
+        typed_key = st.text_input("Invite code", max_chars=30, key="invite_in",
+                                  placeholder="Invite code", label_visibility="collapsed")
         if st.button("Continue", use_container_width=True, type="primary", key="invite_go"):
             if typed_key.strip() in INVITE_CODES:
                 st.session_state.invite_ok = True
@@ -2378,86 +2432,28 @@ if not st.session_state.user:
                 rerun_app()
             else:
                 st.error("Wrong invite code. Ask your friend for one.")
+        st.button("\u00b7", key="admin_link", on_click=lambda: st.session_state.update(admin_mode="ask"))
         st.stop()
-    aname = st.session_state.auth_name
-    if not aname:
-        # ---- step 1: type your name
-        st.write("Type your name to start.")
-        typed = st.text_input("Your name", max_chars=30)
-        if st.button("Continue", use_container_width=True, type="primary"):
-            if make_slug(typed):
-                st.session_state.auth_name = clean_name(typed)
-                rerun_app()
-            else:
-                st.error("Please type your name (letters or numbers).")
-        st.caption("Your food and workout data is private with your PIN.")
-        st.button("·", key="admin_link", on_click=lambda: st.session_state.update(admin_mode="ask"))
-        st.stop()
-    # ---- step 2: PIN
-    aslug = make_slug(aname)
-    try:
-        rec = read_pin_record(aslug)
-    except Exception as e:
-        _supa_note_fail(e)
-        st.error("Could not check your PIN online. Please refresh and try again.")
-        st.stop()
-    st.subheader("Hi, %s" % aname)
-    if rec is None:
-        st.write("Make a 4-digit PIN. You will use it to open your data.")
-        p1 = st.text_input("New PIN (4 digits)", type="password", max_chars=4, key="pin_new1")
-        p2 = st.text_input("Type the PIN again", type="password", max_chars=4, key="pin_new2")
-        if st.button("Save PIN and start", use_container_width=True, type="primary"):
-            if not (p1.isdigit() and len(p1) == 4):
-                st.error("The PIN must be exactly 4 numbers.")
-            elif p1 != p2:
-                st.error("The two PINs are not the same.")
-            else:
-                salt = os.urandom(8).hex()
-                new_rec = {"salt": salt, "hash": hash_pin(p1, salt), "fails": 0, "locked_until": 0, "name": aname}
-                if supa_on():
-                    try:
-                        created = db_create(aslug, "pin", new_rec)
-                    except Exception as e:
-                        _supa_note_fail(e)
-                        st.error("Could not save your PIN online. Please try again.")
-                        st.stop()
-                    if not created:
-                        st.error("This name already has a PIN. Please type your PIN to open it.")
-                        st.stop()
-                else:
-                    write_pin_record(aslug, new_rec)
-                choose_user(aname)
-                rerun_app()
-        st.caption("Remember this PIN. If you forget it, your data cannot be opened.")
-    else:
-        now_ts = time.time()
-        locked_left = float(rec.get("locked_until", 0) or 0) - now_ts
-        if locked_left > 0:
-            st.error("Too many tries. Please wait %d minutes and try again." % (int(locked_left // 60) + 1))
+    mu_auth("What is your name?", "Pick a name nobody else here is using. "
+                                  "This phone will remember you, so you type it once.")
+    typed = st.text_input("Your name", max_chars=30, key="name_in", placeholder="Type your name",
+                          label_visibility="collapsed")
+    if st.button("Start", use_container_width=True, type="primary", key="name_go"):
+        _nm = clean_name(typed)
+        if not make_slug(_nm):
+            st.error("Please type your name (letters or numbers).")
         else:
-            pin = st.text_input("Your PIN (4 digits)", type="password", max_chars=4, key="pin_enter")
-            if st.button("Open", use_container_width=True, type="primary"):
-                ok = pin.isdigit() and len(pin) == 4 and hash_pin(pin, rec["salt"]) == rec["hash"]
-                if ok:
-                    rec["fails"] = 0
-                    rec["locked_until"] = 0
-                    try:
-                        write_pin_record(aslug, rec)
-                    except Exception as e:
-                        _supa_note_fail(e)
-                    choose_user(aname)
-                    rerun_app()
-                else:
-                    rec["fails"] = int(rec.get("fails", 0) or 0) + 1
-                    if rec["fails"] >= PIN_MAX_FAILS:
-                        rec["fails"] = 0
-                        rec["locked_until"] = now_ts + PIN_LOCK_MINUTES * 60
-                    try:
-                        write_pin_record(aslug, rec)
-                    except Exception as e:
-                        _supa_note_fail(e)
-                    st.error("Name or PIN is wrong.")
-    st.button("Use a different name", key="pin_back", on_click=forget_name, use_container_width=True)
+            try:
+                _fresh = claim_name(_nm)
+            except Exception as e:
+                _supa_note_fail(e)
+                st.error("Could not check that name right now. Please try again.")
+                _fresh = None
+            if _fresh is False:
+                st.error("That name is already taken. Please pick another.")
+            elif _fresh:
+                choose_user(_nm)
+                rerun_app()
     st.stop()
 
 # a user is chosen: point the files at this user and load their data
@@ -3301,10 +3297,11 @@ def body_svg(bt, gender):
 def run_onboarding():
     prof_now = st.session_state.get("profile") or {}
     step = int(st.session_state.get("ob_step", 0))
-    mu_brand()
+    mu_band("Set up")
     st.progress(min(1.0, (step + 1) / 4.0))
     if step == 0:
-        st.subheader("Step 1 of 4: You are")
+        st.markdown("<div class='ob-k'>Step 1 of 4</div><div class='ob-h'>Male or female?</div>",
+                    unsafe_allow_html=True)
         c1, c2 = st.columns(2)
         if c1.button("Male", key="ob_male", use_container_width=True):
             st.session_state.ob_gender = "Male"
@@ -3317,7 +3314,8 @@ def run_onboarding():
         st.caption("This changes the body pictures and the calorie numbers.")
     elif step == 1:
         gender = st.session_state.get("ob_gender", "Male")
-        st.subheader("Step 2 of 4: Your body type")
+        st.markdown("<div class='ob-k'>Step 2 of 4</div><div class='ob-h'>Your body type</div>",
+                    unsafe_allow_html=True)
         st.caption("Pick the one that looks closest to you. You can change it later in Profile.")
         for bt, cap in BODY_CAPTIONS:
             st.markdown(body_picture(bt, gender), unsafe_allow_html=True)
@@ -3331,7 +3329,8 @@ def run_onboarding():
             st.session_state.ob_step = 0
             rerun_app()
     elif step == 2:
-        st.subheader("Step 3 of 4: Your height and weight")
+        st.markdown("<div class='ob-k'>Step 3 of 4</div><div class='ob-h'>Your height and weight</div>",
+                    unsafe_allow_html=True)
         st.caption("Used for your calories, protein and BMI.")
         height = st.number_input("Height (cm)", min_value=100, max_value=230,
                                  value=int(prof_now.get("height", 170) or 170), step=1, key="ob_height")
@@ -3346,7 +3345,8 @@ def run_onboarding():
             st.session_state.ob_step = 1
             rerun_app()
     else:
-        st.subheader("Step 4 of 4: Your goal")
+        st.markdown("<div class='ob-k'>Step 4 of 4</div><div class='ob-h'>Your goal</div>",
+                    unsafe_allow_html=True)
         st.caption("The last few things, then you are in.")
         age = st.number_input("Age (years)", min_value=10, max_value=90,
                               value=int(prof_now.get("age", 19) or 19), step=1, key="ob_age")
@@ -3710,103 +3710,222 @@ import streamlit.components.v1 as components
 
 PLY_REST = 60
 
-FIG_CSS = """<style>
-.fig{width:158px;height:158px;display:block;margin:0 auto;overflow:visible;filter:drop-shadow(0 10px 22px rgba(0,0,0,.75));}
-.fig line,.fig circle{stroke:#c9f56d;stroke-width:5;stroke-linecap:round;fill:none;}
-.fig .hd{fill:#c9f56d;stroke:none;}
-.fig .bar{stroke:#f7f2ec;stroke-width:4.5;}
-.fig .plate{fill:#8ee36b;stroke:none;}
-.fig .topbar{stroke:rgba(255,255,255,.45);stroke-width:3;}
-.fig .floor{stroke:rgba(255,255,255,.14);stroke-width:2;}
-.fig *{transform-box:view-box;}
-.fig-body,.fig-torso,.armL,.armR,.foreL,.foreR,.thighL,.thighR,.shinL,.shinR,.fig-bar{
-  animation-duration:2.6s;animation-iteration-count:infinite;animation-timing-function:ease-in-out;animation-direction:alternate;}
-.fig-press .armL{animation-name:f_pressL;transform-origin:60px 38px;}
-.fig-press .armR{animation-name:f_pressR;transform-origin:60px 38px;}
-.fig-press .fig-bar{animation-name:f_barUp;transform-origin:60px 74px;}
-@keyframes f_pressL{from{transform:rotate(6deg)}to{transform:rotate(78deg)}}
-@keyframes f_pressR{from{transform:rotate(-6deg)}to{transform:rotate(-78deg)}}
-@keyframes f_barUp{from{transform:translateY(0)}to{transform:translateY(-30px)}}
-.fig-raise .armL{animation-name:f_raiseL;transform-origin:60px 38px;}
-.fig-raise .armR{animation-name:f_raiseR;transform-origin:60px 38px;}
-@keyframes f_raiseL{from{transform:rotate(0)}to{transform:rotate(54deg)}}
-@keyframes f_raiseR{from{transform:rotate(0)}to{transform:rotate(-54deg)}}
-.fig-curl .foreL{animation-name:f_curlL;transform-origin:44px 58px;}
-.fig-curl .foreR{animation-name:f_curlR;transform-origin:76px 58px;}
-.fig-curl .fig-bar{animation-name:f_barUp2;transform-origin:60px 74px;}
-@keyframes f_curlL{from{transform:rotate(0)}to{transform:rotate(-96deg)}}
-@keyframes f_curlR{from{transform:rotate(0)}to{transform:rotate(96deg)}}
-@keyframes f_barUp2{from{transform:translateY(0)}to{transform:translateY(-16px)}}
-.fig-squat .fig-body{animation-name:f_squatBody;}
-.fig-squat .thighL{animation-name:f_thighL;transform-origin:60px 70px;}
-.fig-squat .thighR{animation-name:f_thighR;transform-origin:60px 70px;}
-.fig-squat .shinL{animation-name:f_shinL;transform-origin:52px 86px;}
-.fig-squat .shinR{animation-name:f_shinR;transform-origin:68px 86px;}
-@keyframes f_squatBody{from{transform:translateY(0)}to{transform:translateY(15px)}}
-@keyframes f_thighL{from{transform:rotate(0)}to{transform:rotate(-24deg)}}
-@keyframes f_thighR{from{transform:rotate(0)}to{transform:rotate(24deg)}}
-@keyframes f_shinL{from{transform:rotate(0)}to{transform:rotate(26deg)}}
-@keyframes f_shinR{from{transform:rotate(0)}to{transform:rotate(-26deg)}}
-.fig-hinge .fig-torso{animation-name:f_hinge;transform-origin:60px 70px;}
-@keyframes f_hinge{from{transform:rotate(0)}to{transform:rotate(48deg)}}
-.fig-pull .fig-body{animation-name:f_pullBody;}
-.fig-pull .armL{animation-name:f_pullL;transform-origin:60px 38px;}
-.fig-pull .armR{animation-name:f_pullR;transform-origin:60px 38px;}
-@keyframes f_pullBody{from{transform:translateY(10px)}to{transform:translateY(-4px)}}
-@keyframes f_pullL{from{transform:rotate(30deg)}to{transform:rotate(64deg)}}
-@keyframes f_pullR{from{transform:rotate(-30deg)}to{transform:rotate(-64deg)}}
-.fig-plank .fig-body{animation-name:f_plank;transform-origin:58px 100px;}
-@keyframes f_plank{from{transform:rotate(70deg)}to{transform:rotate(74deg)}}
-.fig.nobar .fig-bar{display:none;}
-.fig.nobar .plate{display:none;}
-.fig-notop .topbar{display:none;}
-@media (prefers-reduced-motion: reduce){.fig *{animation:none !important}}
+EXIMG = "https://raw.githubusercontent.com/yuhonas/free-exercise-db/main/exercises/"
+
+EX_CSS = """<style>
+.exwrap{width:100%;max-width:330px;margin:0 auto;position:relative;aspect-ratio:16/10;border-radius:18px;overflow:hidden;
+  background:#12161a;border:1px solid rgba(255,255,255,.10);box-shadow:0 20px 44px -24px rgba(0,0,0,.95);}
+.exwrap img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;}
+.exwrap .exb{opacity:0;animation:exflip 2.4s steps(1,end) infinite;}
+@keyframes exflip{0%,49.99%{opacity:0}50%,100%{opacity:1}}
+.exband{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+  gap:9px;background:linear-gradient(135deg,#1f2d21,#0d0f10);}
+.exband .b-n{font-size:22px;font-weight:800;letter-spacing:-.02em;line-height:1.15;color:rgba(255,255,255,.88);
+  text-align:center;padding:0 16px;}
+.exband .b-g{font-size:10.5px;letter-spacing:.20em;font-weight:700;color:#c9f56d;}
+.exwrap.dead .exband{display:flex;}
+.exwrap.dead img{display:none;}
+@media (prefers-reduced-motion: reduce){.exwrap .exb{animation:none;opacity:1;}}
 </style>"""
 
 
-def fig_kind(nm):
-    n = " " + str(nm or "").lower() + " "
-    if any(k in n for k in ("plank", "wall sit", "handstand", "hold", "climber")):
-        return "plank"
-    if any(k in n for k in ("squat", "lunge", "leg press", "leg extension", "calf", "high knee", "step up")):
-        return "squat"
-    if any(k in n for k in ("deadlift", "romanian", "hinge", "bridge", "good morning")):
-        return "hinge"
-    if any(k in n for k in ("curl", "skull", "pushdown", "kickback", "tricep extension")):
-        return "curl"
-    if any(k in n for k in ("raise", "fly", "lateral", "rear delt", "shrug", "jack", "stretch", "swing", "circle")):
-        return "raise"
-    if any(k in n for k in ("pull", "row", "chin", "lat ", "pulldown")):
-        return "pull"
-    return "press"
 
 
-def figure_html(nm, show_bar=True, top_bar=False):
-    kind = fig_kind(nm)
-    cls = "fig fig-" + kind + ("" if show_bar else " nobar") + ("" if top_bar else " fig-notop")
-    svg = (
-        "<svg class='" + cls + "' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg' aria-hidden='true'>"
-        "<line class='floor' x1='14' y1='112' x2='106' y2='112'/>"
-        "<line class='topbar' x1='26' y1='12' x2='94' y2='12'/>"
-        "<g class='fig-body'>"
-        "<g class='fig-torso'>"
-        "<circle class='hd' cx='60' cy='22' r='8.5'/>"
-        "<line x1='60' y1='31' x2='60' y2='70'/>"
-        "<g class='armL'><line x1='60' y1='38' x2='44' y2='58'/>"
-        "<g class='foreL'><line x1='44' y1='58' x2='44' y2='74'/></g></g>"
-        "<g class='armR'><line x1='60' y1='38' x2='76' y2='58'/>"
-        "<g class='foreR'><line x1='76' y1='58' x2='76' y2='74'/></g></g>"
-        "<g class='fig-bar'><line class='bar' x1='30' y1='74' x2='90' y2='74'/>"
-        "<rect class='plate' x='26' y='64' width='6' height='20' rx='2'/>"
-        "<rect class='plate' x='88' y='64' width='6' height='20' rx='2'/></g>"
-        "</g>"
-        "<g class='thighL'><line x1='60' y1='70' x2='52' y2='86'/>"
-        "<g class='shinL'><line x1='52' y1='86' x2='50' y2='102'/></g></g>"
-        "<g class='thighR'><line x1='60' y1='70' x2='68' y2='86'/>"
-        "<g class='shinR'><line x1='68' y1='86' x2='70' y2='102'/></g></g>"
-        "</g></svg>"
-    )
-    return FIG_CSS + svg
+
+EXID = {
+    'Arm circles': 'Arm_Circles',
+    'Backpack curl': 'Dumbbell_Bicep_Curl',
+    'Backpack hammer curl': 'Hammer_Curls',
+    'Backpack overhead extension': 'Seated_Triceps_Press',
+    'Barbell curl': 'Barbell_Curl',
+    'Barbell row': 'Bent_Over_Barbell_Row',
+    'Barbell squat': 'Barbell_Squat',
+    'Bench press': 'Barbell_Bench_Press_-_Medium_Grip',
+    'Bicep curl': 'Dumbbell_Bicep_Curl',
+    'Bodyweight squat': 'Bodyweight_Squat',
+    'Bulgarian split squat': 'Split_Squat_with_Dumbbells',
+    'Cable crossover': 'Cable_Crossover',
+    'Calf raise': 'Calf_Raise_On_A_Dumbbell',
+    'Chair dips': 'Bench_Dips',
+    'Chest dips': 'Dips_-_Chest_Version',
+    'Chest stretch': 'Dynamic_Chest_Stretch',
+    'Chin-ups': 'Chin-Up',
+    'Close-grip bench press': 'Close-Grip_Barbell_Bench_Press',
+    'Concentration curl': 'Concentration_Curls',
+    'Crunches': 'Crunches',
+    'Cycling': 'Bicycling',
+    'Deadlift': 'Barbell_Deadlift',
+    'Decline push-ups': 'Decline_Push-Up',
+    'Diamond push-ups': 'Close-Grip_Push-Up_off_of_a_Dumbbell',
+    'Dumbbell bench press': 'Dumbbell_Bench_Press',
+    'Dumbbell fly': 'Dumbbell_Flyes',
+    'Dumbbell row': 'One-Arm_Dumbbell_Row',
+    'Dumbbell shoulder press': 'Dumbbell_Shoulder_Press',
+    'Front raise': 'Front_Dumbbell_Raise',
+    'Front squat': 'Front_Barbell_Squat',
+    'Glute bridge': 'Single_Leg_Glute_Bridge',
+    'Goblet squat': 'Goblet_Squat',
+    'Hammer curl': 'Hammer_Curls',
+    'Hamstring stretch': 'Hamstring_Stretch',
+    'Hip thrust': 'Barbell_Hip_Thrust',
+    'Incline bench press': 'Barbell_Incline_Bench_Press_-_Medium_Grip',
+    'Incline dumbbell curl': 'Incline_Dumbbell_Curl',
+    'Incline push-ups': 'Incline_Push-Up',
+    'Jump squats': 'Freehand_Jump_Squat',
+    'Lat pulldown': 'Wide-Grip_Lat_Pulldown',
+    'Lateral raise': 'Side_Lateral_Raise',
+    'Leg curl': 'Lying_Leg_Curls',
+    'Leg extension': 'Leg_Extensions',
+    'Leg press': 'Leg_Press',
+    'Leg raises': 'Flat_Bench_Lying_Leg_Raise',
+    'Lunges': 'Dumbbell_Lunges',
+    'Mountain climbers': 'Mountain_Climbers',
+    'Overhead shoulder press': 'Barbell_Shoulder_Press',
+    'Overhead tricep extension': 'Seated_Triceps_Press',
+    'Plank': 'Plank',
+    'Preacher curl': 'Preacher_Curl',
+    'Pull-ups': 'Pullups',
+    'Push-up to side plank': 'Push_Up_to_Side_Plank',
+    'Push-ups': 'Pushups',
+    'Quad stretch': 'Standing_Elevated_Quad_Stretch',
+    'Rear delt fly': 'Reverse_Flyes',
+    'Romanian deadlift': 'Romanian_Deadlift',
+    'Running': 'Running_Treadmill',
+    'Russian twist': 'Russian_Twist',
+    'Seated cable row': 'Seated_Cable_Rows',
+    'Shrugs': 'Dumbbell_Shrug',
+    'Skipping rope': 'Rope_Jumping',
+    'Skull crusher': 'EZ-Bar_Skullcrusher',
+    'Squats': 'Bodyweight_Squat',
+    'Stair climbing': 'Stairmaster',
+    'Superman': 'Superman',
+    'T-bar row': 'T-Bar_Row_with_Handle',
+    'Table inverted row': 'Inverted_Row',
+    'Towel curl': 'Dumbbell_Bicep_Curl',
+    'Towel row': 'Inverted_Row',
+    'Treadmill': 'Jogging_Treadmill',
+    'Tricep dips': 'Dips_-_Triceps_Version',
+    'Tricep pushdown': 'Triceps_Pushdown_-_Rope_Attachment',
+    'Triceps kickback': 'Tricep_Dumbbell_Kickback',
+    'Underhand table row': 'Inverted_Row_with_Straps',
+    'Walking': 'Walking_Treadmill',
+    'Wide push-ups': 'Push-Up_Wide',
+}
+
+EX_STEPS = {
+    'Arm circles': ('Stand tall, arms out to the sides', 'Small circles first, then bigger', 'Both directions, keep breathing'),
+    'Backpack curl': ('Hold the backpack by its top handle', 'Curl it up to your shoulder', 'Lower slowly, elbow stays still'),
+    'Backpack hammer curl': ('Hold the bag, palm facing your body', 'Curl up with the elbow tucked in', 'Lower slowly'),
+    'Backpack overhead extension': ('Hold the bag behind your head', 'Straighten your arms up overhead', 'Lower slowly behind your head'),
+    'Barbell curl': ('Stand tall, bar in both hands', 'Curl it to your chest, elbows still', 'Lower slowly'),
+    'Barbell row': ('Hinge forward, back straight, knees soft', 'Pull the bar to your belly', 'Lower it slowly'),
+    'Barbell squat': ('Bar on your upper back, feet shoulder width', 'Sit down, chest up, knees out', 'Stand up and squeeze'),
+    'Bench press': ('Lie on the bench, feet flat on the floor', 'Grip a little wider than your shoulders', 'Lower to mid chest, then press up'),
+    'Bicep curl': ('Dumbbell in each hand, palms up', 'Curl up, elbows at your sides', 'Lower slowly'),
+    'Bodyweight squat': ('Feet shoulder width, hands behind your head', 'Sit down until your thighs are level', 'Stand up tall'),
+    'Bulgarian split squat': ('Back foot on a bench, front foot forward', 'Lower straight down, chest up', 'Stand up, push through the front heel'),
+    'Burpees': ('Squat down, hands on the floor', 'Jump your feet back, then in', 'Stand up and jump'),
+    'Cable crossover': ('Set both pulleys high', 'Step forward, arms wide and slightly bent', 'Pull the handles together in front'),
+    'Calf raise': ('Balls of your feet on a step', 'Rise up on your toes as high as you can', 'Lower slowly'),
+    'Chair dips': ('Hands on a chair behind you', 'Bend your elbows, lower your hips', 'Press back up'),
+    'Chest dips': ('Hold the bars, arms straight', 'Lean forward a little and lower', 'Press back up, stop if shoulders hurt'),
+    'Chest stretch': ('Stand tall, arms out to the sides', 'Open your arms back and lift your chest', 'Hold 30 seconds, breathe slowly'),
+    'Chin-ups': ('Hang from the bar, palms facing you', 'Pull your chest up to the bar', 'Lower slowly all the way'),
+    'Close-grip bench press': ('Lie on the bench, grip shoulder width', 'Lower the bar to your chest, elbows in', 'Press up'),
+    'Concentration curl': ('Sit, elbow on your inner thigh', 'Curl the dumbbell to your shoulder', 'Lower slowly'),
+    'Crunches': ('Lie on your back, knees bent', 'Lift your shoulders, not your neck', 'Lower slowly'),
+    'Cycling': ('Set the seat to your hip height', 'Pedal at a steady pace', 'Sit tall and keep breathing'),
+    'Deadlift': ('Bar over your feet, grip it', 'Chest up, back straight, stand up', 'Lower the bar the same way'),
+    'Decline push-ups': ('Feet on a bench, hands on the floor', 'Lower your chest toward the floor', 'Push up, keep your body straight'),
+    'Diamond push-ups': ('Hands close under your chest', 'Lower your chest to your hands', 'Push up, elbows stay close'),
+    'Dumbbell bench press': ('Lie down, dumbbell in each hand', 'Lower them to the sides of your chest', 'Press up until your arms are straight'),
+    'Dumbbell fly': ('Arms above your chest, small bend in elbows', 'Open your arms out to the sides', 'Bring them back together slowly'),
+    'Dumbbell row': ('One knee and hand on the bench', 'Pull the dumbbell to your hip', 'Lower it slowly'),
+    'Dumbbell shoulder press': ('Dumbbells at shoulder height', 'Press up until your arms are straight', 'Lower slowly'),
+    'Front raise': ('Weights in front of your thighs', 'Raise straight to shoulder height', 'Lower slowly'),
+    'Front squat': ('Bar on the front of your shoulders', 'Squat down, elbows high', 'Stand up tall'),
+    'Glute bridge': ('Lie on your back, one foot flat, other leg up', 'Push through the flat heel, lift your hips', 'Lower slowly, then change legs'),
+    'Goblet squat': ('Hold one weight at your chest', 'Squat down between your knees', 'Stand up'),
+    'HIIT': ('Go hard for 30 seconds', 'Rest 30 seconds', 'Repeat, stop if you feel dizzy'),
+    'Hammer curl': ('Palms facing each other', 'Curl up to your shoulders', 'Lower slowly'),
+    'Hamstring stretch': ('Sit with one leg straight', 'Reach slowly toward your toes', 'Hold 30 seconds, do not bounce'),
+    'High knees': ('Stand tall, belly tight', 'Run in place, knees to hip height', 'Land on the balls of your feet'),
+    'Hip thrust': ('Back on a bench, weight on your hips', 'Lift your hips until your body is level', 'Lower slowly'),
+    'Incline bench press': ('Set the bench to a slight incline', 'Lower the bar to your upper chest', 'Press up'),
+    'Incline dumbbell curl': ('Sit back on an incline bench', 'Let your arms hang down', 'Curl up, keep your elbows still'),
+    'Incline push-ups': ('Hands on a bench, feet on the floor', 'Lower your chest to the bench', 'Push back up in a straight line'),
+    'Jump squats': ('Squat down a little, chest up', 'Jump straight up', 'Land soft with bent knees'),
+    'Jumping jacks': ('Stand tall, arms at your sides', 'Jump, legs wide, arms overhead', 'Jump back to the start'),
+    'Lat pulldown': ('Sit, knees under the pad', 'Pull the bar to your upper chest', 'Let it rise slowly'),
+    'Lateral raise': ('Arms down, small bend in the elbows', 'Raise to shoulder height at the sides', 'Lower slowly'),
+    'Leg curl': ('Lie face down, pad on your ankles', 'Curl your heels to your glutes', 'Lower slowly'),
+    'Leg extension': ('Sit, shins behind the pad', 'Straighten your legs', 'Lower slowly, do not drop'),
+    'Leg press': ('Feet on the platform, hip width', 'Lower until your knees are near your chest', 'Press out, do not lock your knees'),
+    'Leg raises': ('Lie on your back, legs straight', 'Lift your legs up to the ceiling', 'Lower slowly, back stays flat'),
+    'Leg swings': ('Hold a wall for balance', 'Swing one leg forward and back', 'Keep it slow and easy'),
+    'Lunges': ('Stand tall, step forward', 'Lower your back knee toward the floor', 'Push back up to standing'),
+    'Mountain climbers': ('Hands under your shoulders, body straight', 'Drive one knee to your chest', 'Switch legs fast, belly tight'),
+    'Overhead shoulder press': ('Bar at shoulder height', 'Press straight up over your head', 'Lower back to your shoulders'),
+    'Overhead tricep extension': ('Hold one weight behind your head', 'Straighten your arms up overhead', 'Lower slowly'),
+    'Pike push-ups': ('Hips high, hands on the floor', 'Bend your elbows, lower your head', 'Press back up'),
+    'Plank': ('Elbows under your shoulders, toes down', 'Body in one straight line', 'Hold, keep breathing'),
+    'Preacher curl': ('Arms on the pad, bar in your hands', 'Curl up to your shoulders', 'Lower slowly all the way'),
+    'Pull-ups': ('Hang from the bar, palms forward', 'Pull until your chin passes the bar', 'Lower slowly all the way'),
+    'Push-up to side plank': ('Start in a push-up position', 'Do one push-up', 'Turn to one side, arm up, then switch'),
+    'Push-ups': ('Hands under your shoulders, body straight', 'Lower your chest near the floor', 'Push back up, belly tight'),
+    'Quad stretch': ('Stand on one leg, hold a wall', 'Pull your other foot to your glutes', 'Hold 30 seconds, knees together'),
+    'Rear delt fly': ('Bend forward, chest up, arms hanging', 'Raise your arms out to the sides', 'Squeeze, then lower slowly'),
+    'Romanian deadlift': ('Bar at your thighs, knees soft', 'Push your hips back, slide the bar down', 'Stand up, squeeze your glutes'),
+    'Running': ('Start with a slow jog', 'Keep a pace where you can still talk', 'Slow to a walk at the end'),
+    'Russian twist': ('Sit, lean back a little, back straight', 'Turn your chest side to side', 'Move slowly, do not rush'),
+    'Seated cable row': ('Sit tall, feet on the platform', 'Pull the handle to your belly', 'Stretch your arms back out'),
+    'Shrugs': ('Stand tall, weights at your sides', 'Lift your shoulders to your ears', 'Hold one second, lower slowly'),
+    'Skipping rope': ('Rope behind you, hands at your hips', 'Jump small on the balls of your feet', 'Turn the rope at a steady pace'),
+    'Skull crusher': ('Lie down, bar above your chest', 'Bend your elbows, lower to your forehead', 'Straighten your arms'),
+    'Squats': ('Feet shoulder width, hands behind your head', 'Sit down until your thighs are level', 'Stand up tall'),
+    'Stair climbing': ('Full foot on each step', 'Keep a steady pace', 'Hold the rail if you feel dizzy'),
+    'Superman': ('Lie face down, arms forward', 'Lift your arms, chest and legs', 'Hold, then lower slowly'),
+    'Swimming': ('Swim easy laps', 'Breathe calmly', 'Stop if you feel tired'),
+    'T-bar row': ('Stand over the bar, chest up', 'Pull the handle to your belly', 'Lower with control'),
+    'Table inverted row': ('Lie under a table, hold the edge', 'Pull your chest up to the table', 'Lower slowly'),
+    'Towel curl': ('Towel under one foot, hold the ends', 'Curl up, push down with your foot', 'Lower slowly'),
+    'Towel row': ('Loop a towel around a door handle', 'Hold both ends and lean back', 'Pull your chest to the door'),
+    'Treadmill': ('Start slow, hold the rails if needed', 'Increase the speed little by little', 'Cool down before you stop'),
+    'Tricep dips': ('Hands on the bars, arms straight', 'Bend your elbows, lower your body', 'Press back up'),
+    'Tricep pushdown': ('Hold the rope at chest height', 'Push down until your arms are straight', 'Let it rise slowly'),
+    'Triceps kickback': ('Bend forward, elbow at your side', 'Push the weight back until your arm is straight', 'Return slowly'),
+    'Underhand table row': ('Hold the table edge, palms facing you', 'Pull your chest up', 'Lower slowly'),
+    'Walking': ('Stand tall, arms swinging', 'Keep a fast, steady pace', 'Slow down at the end'),
+    'Wall handstand hold': ('Kick up to the wall, arms straight', 'Keep your body tight', 'Come down slowly'),
+    'Wall sit': ('Back flat on a wall', 'Slide down until knees are at 90 degrees', 'Hold, keep breathing'),
+    'Wide push-ups': ('Hands wider than your shoulders', 'Lower slowly, elbows out', 'Push back up without sagging'),
+    'Yoga': ('Move slowly into each pose', 'Breathe in and out deeply', 'Never force a stretch'),
+}
+
+
+def ex_photo_html(nm, grp=""):
+    """Two real photos of the movement, start then end, flipping every 1.2s."""
+    band = ("<div class='exband'><div class='b-n'>%s</div><div class='b-g'>%s</div></div>"
+            % (nm, (grp or "Exercise").upper()))
+    gid = EXID.get(nm)
+    if not gid:
+        return EX_CSS + "<div class='exwrap dead'>" + band + "</div>"
+    a = EXIMG + gid + "/0.jpg"
+    b = EXIMG + gid + "/1.jpg"
+    return (EX_CSS + "<div class='exwrap'>" + band +
+            "<img class='exa' src='" + a + "' alt='' onerror=\"this.parentNode.classList.add('dead')\">" +
+            "<img class='exb' src='" + b + "' alt='' onerror=\"this.style.display='none'\">" +
+            "</div>")
+
+
+def ex_steps_html(nm):
+    """Three short numbered steps under the exercise name."""
+    three = EX_STEPS.get(nm)
+    if not three:
+        return "<div class='ply-tip'>%s</div>" % (PLY_TIPS.get(nm) or TIPS.get(nm, GENERIC_TIP))
+    rows = "".join("<div class='st'><b>%d</b><span>%s</span></div>" % (k + 1, t)
+                   for k, t in enumerate(three))
+    return "<div class='ply-steps'>" + rows + "</div>"
 
 
 PLY_CSS = """<style>
@@ -3816,8 +3935,9 @@ html,body,.stApp,[data-testid="stAppViewContainer"]{background:#08080a !importan
 [data-testid="stHeader"]{display:none !important;}
 .ply-bg{position:fixed; inset:0; z-index:0; background-size:cover; background-position:center 22%; background-repeat:no-repeat;
   background-image:linear-gradient(180deg, rgba(8,8,10,.52) 0%, rgba(8,8,10,.72) 38%, rgba(8,8,10,.92) 72%, #08080a 100%), __PLY__;}
-.st-key-ply_fig{position:fixed !important; top:44px !important; left:0 !important; right:0 !important; width:auto !important;
-  z-index:2; text-align:center; pointer-events:none;}
+.st-key-ply_fig{position:fixed !important; top:40px !important; left:0 !important; right:0 !important; width:auto !important;
+  z-index:2; text-align:center; pointer-events:none; padding:0 18px;}
+.st-key-ply_fig .stMarkdown{width:100%;}
 .ply-wrap{position:fixed !important; left:18px !important; right:18px !important; width:auto !important;
   bottom:calc(104px + env(safe-area-inset-bottom)); z-index:3; padding:0;}
 .ply-wrap.resting{bottom:calc(206px + env(safe-area-inset-bottom)) !important;}
@@ -3836,6 +3956,10 @@ html,body,.stApp,[data-testid="stAppViewContainer"]{background:#08080a !importan
   -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);}
 .ply-wt span{font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:#c0b5a9; font-weight:700;}
 .ply-wt b{font-size:19px; color:#f7f2ec; margin-left:9px; letter-spacing:-.02em;}
+.ply-steps{margin-top:18px; padding-top:14px; border-top:1px solid rgba(255,255,255,.10);
+  max-width:320px; display:flex; flex-direction:column; gap:7px;}
+.ply-steps .st{display:flex; gap:10px; font-size:13px; line-height:1.36; color:rgba(255,255,255,.74);}
+.ply-steps .st b{color:#c9f56d; font-weight:800; min-width:9px; font-variant-numeric:tabular-nums;}
 .ply-tip{font-size:12.5px; color:rgba(255,255,255,.55); margin-top:22px; padding-top:15px;
   border-top:1px solid rgba(255,255,255,.10); line-height:1.45; max-width:300px;}
 .st-key-ply_rest{position:fixed !important; left:14px !important; right:14px !important; width:auto !important; max-width:none !important; box-sizing:border-box !important; bottom:calc(86px + env(safe-area-inset-bottom)); z-index:56;}
@@ -3864,14 +3988,20 @@ html,body,.stApp,[data-testid="stAppViewContainer"]{background:#08080a !importan
 .ply-stats b{display:block; font-size:26px; font-weight:800; letter-spacing:-.03em; color:#fff; margin-top:8px;}
 .ply-stats div.x b{color:#c9f56d;}
 .ply-fin .flow{font-size:12.5px; color:rgba(255,255,255,.45); margin-top:22px;}
+@media (min-width:760px){
+  .ply-wrap{left:50% !important; right:auto !important; width:430px !important; transform:translateX(-50%) !important;}
+  .st-key-ply_bar{left:50% !important; right:auto !important; width:430px !important; transform:translateX(-50%) !important;}
+  .st-key-ply_rest{left:50% !important; right:auto !important; width:400px !important; transform:translateX(-50%) !important;}
+  .ply-fin{max-width:520px; margin:0 auto;}
+}
 </style>"""
 
 
 PLY_WARMUP = [("Arm circles", 30), ("Leg swings", 30), ("Bodyweight squat", 30), ("Jumping jacks", 30)]
 PLY_STRETCH = [("Chest stretch", 30), ("Hamstring stretch", 30), ("Quad stretch", 30)]
-HOME7 = [("Jumping jacks", 1, 45, "Home"), ("Bodyweight squat", 1, 45, "Home"), ("Push-ups", 1, 45, "Home"),
+HOME7 = [("Jump squats", 1, 45, "Home"), ("Bodyweight squat", 1, 45, "Home"), ("Push-ups", 1, 45, "Home"),
          ("Glute bridge", 1, 45, "Home"), ("Plank", 1, 45, "Home"), ("Mountain climbers", 1, 45, "Home"),
-         ("High knees", 1, 45, "Home")]
+         ("Push-up to side plank", 1, 45, "Home")]
 
 
 def _ply_timed(stage, pairs):
@@ -3970,16 +4100,20 @@ def _ply_finish(ply):
     for r in used:
         _grp.setdefault(exercise_muscle(r["exercise"]), set()).add(str(r["exercise"]).strip().lower())
     xp = sum(XP_PER_EXERCISE * min(len(v), XP_EXERCISE_CAP) for v in _grp.values())
+    if ex_done:
+        saved_line = "%s is saved in your log." % ply.get("plan", "This workout")
+    else:
+        saved_line = "No sets were logged, so nothing was saved this time."
     st.markdown(
         "<div class='ply-fin'><div class='k'>Session complete</div>"
         "<div class='h'>Workout done.</div>"
-        "<div class='s'>%s is saved in your log.</div>"
+        "<div class='s'>%s</div>"
         "<div class='ply-stats'>"
         "<div><span>Exercises</span><b>%d</b></div>"
         "<div><span>Sets</span><b>%d</b></div>"
         "<div class='x'><span>XP earned</span><b>%d</b></div>"
         "</div><div class='flow'>Warm up, workout and stretching all count as one session.</div></div>"
-        % (ply.get("plan", "This workout"), ex_done, sets_done, xp),
+        % (saved_line, ex_done, sets_done, xp),
         unsafe_allow_html=True,
     )
     st.write("")
@@ -4051,8 +4185,7 @@ def ply_screen():
     else:
         meta = target
     with st.container(key="ply_fig"):
-        st.markdown(figure_html(e["nm"], show_bar=(e["log"] and wt > 0),
-                                top_bar=(fig_kind(e["nm"]) == "pull")), unsafe_allow_html=True)
+        st.markdown(ex_photo_html(e["nm"], e["grp"]), unsafe_allow_html=True)
     pct = 100.0 * (idx + 1) / total
     resting0 = float(ply.get("rest_until", 0) or 0) > time.time()
     cls_st = "warm" if e["st"] == "Warm up" else ("stretch" if e["st"] == "Stretch" else "")
@@ -4066,10 +4199,9 @@ def ply_screen():
          "<div class='ply-step'>Exercise %d of %d</div>"
          "<div class='ply-line'><i style='width:%.1f%%'></i></div>"
          "%s<div class='ply-name'>%s</div>"
-         "<div class='ply-meta'>%s</div>%s"
-         "<div class='ply-tip'>%s</div>"
+         "<div class='ply-meta'>%s</div>%s%s"
          "</div>") % (_cls, cls_st, e["st"], idx + 1, total, pct, grp_html, e["nm"], meta,
-                       chip_html, PLY_TIPS.get(e["nm"]) or TIPS.get(e["nm"], GENERIC_TIP)),
+                       chip_html, ex_steps_html(e["nm"])),
         unsafe_allow_html=True,
     )
     if resting0:
@@ -5043,4 +5175,5 @@ else:
                   body_type(prof).lower(),
                   GOAL_PHRASE.get(str(prof.get("goal", "")).strip(), str(prof.get("goal", "")).lower())))
     st.button("Not you? Switch user", key="switch_profile", on_click=switch_user, use_container_width=True)
+    st.button("Admin", key="admin_from_profile", on_click=lambda: st.session_state.update(admin_mode="ask"))
     st.caption("BMR = calories your body burns at rest. Daily calories = BMR x activity, then goal added or removed. These are estimates.")
