@@ -1,4 +1,4 @@
-# diet_app.py  (version 50)  - run with:  streamlit run diet_app.py
+# diet_app.py  (version 52)  - run with:  streamlit run diet_app.py
 # 6 pages: Home, Add Food, My Day, Progress, Workout, Profile. 
 import csv
 import glob
@@ -32,90 +32,39 @@ try:
         ADMIN_PIN = str(st.secrets["admin_pin"]).strip()
 except Exception:
     ADMIN_PIN = ""
-# Invite codes. Put them in Streamlit Secrets, for example:
-#   invite_codes = ["YOURCODE123", "ANOTHERCODE456"]
-# When the list is empty or missing, no invite is asked (open app).
-INVITE_CODES = []
-try:
-    if "invite_codes" in st.secrets:
-        _ic = st.secrets["invite_codes"]
-        if isinstance(_ic, str):
-            _ic = [_ic]
-        INVITE_CODES = [str(c).strip() for c in _ic if str(c).strip()]
-except Exception:
-    INVITE_CODES = []
 
 
-# Once a code is accepted, this browser remembers it for a year, so the code is
-# asked only one time per device. The cookie never holds the code itself, only a
-# hash of it, and it stops working as soon as the code in Secrets is changed.
-INVITE_COOKIE = "mu_invite_ok"
-INVITE_COOKIE_DAYS = 365
-INVITE_SALT = "muscleup-invite-v1"
-_INVITE_CM = None
-_INVITE_CM_TRIED = False
+_CM = None
+_CM_TRIED = False
 
 
-def invite_hash(code):
-    return hashlib.pbkdf2_hmac("sha256", str(code).encode("utf-8"),
-                               INVITE_SALT.encode("utf-8"), 20000).hex()
+def name_exists(name):
+    """True = this name already has an account, False = free.
+    Raises when the check itself failed, so a failure is never read as free."""
+    slug_ = make_slug(name)
+    if not slug_:
+        return False
+    if supa_on():
+        if db_load(slug_, "name") is not None:
+            return True
+        return db_load(slug_, "profile") is not None
+    if os.path.exists(os.path.join(BASE_DIR, "diet_name_%s.json" % slug_)):
+        return True
+    return os.path.exists(os.path.join(BASE_DIR, "diet_profile_%s.json" % slug_))
 
 
-def invite_cookie_manager():
+def cookie_manager():
     """The cookie helper, or None when it is not installed or not usable."""
-    global _INVITE_CM, _INVITE_CM_TRIED
-    if _INVITE_CM_TRIED:
-        return _INVITE_CM
-    _INVITE_CM_TRIED = True
+    global _CM, _CM_TRIED
+    if _CM_TRIED:
+        return _CM
+    _CM_TRIED = True
     try:
         import extra_streamlit_components as stx
-        _INVITE_CM = stx.CookieManager(key="mu_invite_cookie")
+        _CM = stx.CookieManager(key="mu_cookie")
     except Exception:
-        _INVITE_CM = None
-    return _INVITE_CM
-
-
-def invite_cookie_matches():
-    """True when this browser already passed the invite. Never raises."""
-    cm = invite_cookie_manager()
-    if cm is None:
-        return False
-    try:
-        val = cm.get(cookie=INVITE_COOKIE)
-    except Exception:
-        return False
-    if not val:
-        return False
-    try:
-        for c in INVITE_CODES:
-            if hmac.compare_digest(str(val), invite_hash(c)):
-                return True
-    except Exception:
-        return False
-    return False
-
-
-def invite_remember(code):
-    """Remember a correct code on this device. Silent when it cannot."""
-    cm = invite_cookie_manager()
-    if cm is None:
-        return False
-    val = invite_hash(code)
-    try:
-        cm.set(INVITE_COOKIE, val, max_age=INVITE_COOKIE_DAYS * 24 * 3600, path="/")
-        return True
-    except Exception:
-        pass
-    try:
-        cm.set(INVITE_COOKIE, val, expires_at=now_local() + timedelta(days=INVITE_COOKIE_DAYS), path="/")
-        return True
-    except Exception:
-        pass
-    try:
-        cm.set(INVITE_COOKIE, val, path="/")
-        return True
-    except Exception:
-        return False
+        _CM = None
+    return _CM
 
 
 USER_COOKIE = "mu_user"
@@ -124,7 +73,7 @@ USER_COOKIE_DAYS = 3650
 
 def cookie_user_get():
     """The name this device remembers, or "" when there is none."""
-    cm = invite_cookie_manager()
+    cm = cookie_manager()
     if cm is None:
         return ""
     try:
@@ -141,7 +90,7 @@ def cookie_user_get():
 
 def cookie_user_set(name):
     """Remember the name on this device. False when the browser refuses."""
-    cm = invite_cookie_manager()
+    cm = cookie_manager()
     if cm is None:
         return False
     try:
@@ -157,7 +106,7 @@ def cookie_user_set(name):
 
 
 def cookie_user_clear():
-    cm = invite_cookie_manager()
+    cm = cookie_manager()
     if cm is None:
         return
     try:
@@ -188,33 +137,6 @@ def claim_name(name):
         return True
     except Exception:
         return False
-
-
-def invite_ok():
-    if not INVITE_CODES:
-        return True
-    if st.session_state.get("invite_ok"):
-        return True
-    try:
-        k = st.query_params.get("key", "")
-        if isinstance(k, (list, tuple)):
-            k = k[0] if k else ""
-        if str(k).strip() in INVITE_CODES:
-            st.session_state.invite_ok = True
-            invite_remember(str(k).strip())
-            return True
-    except Exception:
-        pass
-    # this device may already have been let in
-    if invite_cookie_matches():
-        st.session_state.invite_ok = True
-        return True
-    # the cookie helper needs one extra pass before it can hand back its value
-    if not st.session_state.get("invite_cookie_checked"):
-        st.session_state.invite_cookie_checked = True
-        if invite_cookie_manager() is not None:
-            rerun_app()
-    return False
 
 
 APP_NAME = "MuscleUp"   # <- change the app name here (one place only)
@@ -501,6 +423,15 @@ V43_CSS = """<style>
 .mu-auth .mu-brand{margin:0 0 34px;}
 .mu-auth .a-h{font-size:30px; font-weight:800; letter-spacing:-.035em; line-height:1.08; color:#fff;}
 .mu-auth .a-s{margin:12px auto 0; max-width:300px; font-size:13.5px; line-height:1.5; color:rgba(255,255,255,.58);}
+.st-key-admin_link button{min-height:24px !important; height:24px !important; padding:0 10px !important; font-size:11px !important; line-height:1 !important; color:rgba(255,255,255,.22) !important; background:transparent !important; border:1px solid rgba(255,255,255,.07) !important; box-shadow:none !important;}
+div.stButton>button:disabled{opacity:.34 !important; cursor:not-allowed !important; box-shadow:none !important;}
+.pickline{display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin:2px 0 10px;}
+.pickline b{font-size:15px; font-weight:800; color:#c9f56d; letter-spacing:-.01em;}
+.pickline span{font-size:12px; color:rgba(255,255,255,.45);}
+[class*="st-key-exbox_"] [data-testid="stVerticalBlock"]{gap:.30rem !important;}
+[class*="st-key-exbox_"] .stCheckbox label p{font-size:14px !important; font-weight:600 !important;}
+[class*="st-key-exbox_"] [data-testid="stCaptionContainer"] p{font-size:11.5px !important;
+  color:rgba(255,255,255,.42) !important; margin-top:-4px !important; line-height:1.3 !important;}
 .ob-k{font-size:10.5px; letter-spacing:.20em; text-transform:uppercase; color:#c9f56d; font-weight:700;}
 .ob-h{font-size:27px; font-weight:800; letter-spacing:-.035em; line-height:1.1; color:#fff; margin-top:8px; padding-bottom:18px;}
 .mu-hero .mu-quote{display:none !important;}
@@ -557,11 +488,6 @@ def mu_auth(title, sub):
     )
 
 
-
-# finish remembering a code accepted on the previous run
-_pending_invite = st.session_state.pop("invite_pending", None)
-if _pending_invite and INVITE_CODES:
-    invite_remember(_pending_invite)
 
 # ------------------------------------------------------------- splash screen
 if "splash_done" not in st.session_state:
@@ -2270,6 +2196,8 @@ def choose_user(name, remember=True):
 def switch_user():
     cookie_user_clear()
     st.session_state.user = ""
+    st.session_state.auth_mode = ""
+    st.session_state.pop("name_in", None)
     st.session_state.auth_name = ""
     st.session_state.loaded_slug = ""
     st.session_state.page = "Home"
@@ -2409,7 +2337,8 @@ if st.session_state.get("admin_mode"):
     st.stop()
 
 # ---------------------------------------------------------------- who is this
-# One invite code per device, then a name. No PIN anywhere on this path.
+# Two choices: New user makes a name that nobody has, Old user opens a name that
+# already exists. No PIN anywhere on this path.
 if not st.session_state.user:
     _remembered = read_user_param() or cookie_user_get()
     if _remembered and make_slug(_remembered):
@@ -2417,43 +2346,61 @@ if not st.session_state.user:
     elif not st.session_state.get("cookie_pass") and not read_user_param():
         # the cookie helper needs one pass before it can hand back its value
         st.session_state.cookie_pass = True
-        if invite_cookie_manager() is not None:
+        if cookie_manager() is not None:
             rerun_app()
 
 if not st.session_state.user:
-    if not invite_ok():
-        mu_auth("Invite only", "Type the code your friend gave you to start.")
-        typed_key = st.text_input("Invite code", max_chars=30, key="invite_in",
-                                  placeholder="Invite code", label_visibility="collapsed")
-        if st.button("Continue", use_container_width=True, type="primary", key="invite_go"):
-            if typed_key.strip() in INVITE_CODES:
-                st.session_state.invite_ok = True
-                st.session_state.invite_pending = typed_key.strip()
-                rerun_app()
-            else:
-                st.error("Wrong invite code. Ask your friend for one.")
+    _mode = st.session_state.get("auth_mode", "")
+    if not _mode:
+        mu_auth("Welcome", "Are you new here, or coming back?")
+        if st.button("New user", use_container_width=True, type="primary", key="auth_new"):
+            st.session_state.auth_mode = "new"
+            st.session_state.pop("name_in", None)
+            rerun_app()
+        if st.button("Old user", use_container_width=True, key="auth_old"):
+            st.session_state.auth_mode = "old"
+            st.session_state.pop("name_in", None)
+            rerun_app()
+        st.caption("New user: make a name. Old user: open the name you already have.")
         st.button("\u00b7", key="admin_link", on_click=lambda: st.session_state.update(admin_mode="ask"))
         st.stop()
-    mu_auth("What is your name?", "Pick a name nobody else here is using. "
-                                  "This phone will remember you, so you type it once.")
+    _is_new = _mode == "new"
+    mu_auth("New user" if _is_new else "Old user",
+            "Type a name nobody here is using. If it is taken, pick another one."
+            if _is_new else "Type the name you used before to open your data.")
     typed = st.text_input("Your name", max_chars=30, key="name_in", placeholder="Type your name",
                           label_visibility="collapsed")
-    if st.button("Start", use_container_width=True, type="primary", key="name_go"):
+    if st.button("Create my profile" if _is_new else "Open my data",
+                 use_container_width=True, type="primary", key="name_go"):
         _nm = clean_name(typed)
         if not make_slug(_nm):
             st.error("Please type your name (letters or numbers).")
         else:
             try:
-                _fresh = claim_name(_nm)
+                if _is_new:
+                    if name_exists(_nm):
+                        _ok = False
+                    else:
+                        _ok = claim_name(_nm)
+                else:
+                    _ok = name_exists(_nm)
             except Exception as e:
                 _supa_note_fail(e)
                 st.error("Could not check that name right now. Please try again.")
-                _fresh = None
-            if _fresh is False:
-                st.error("That name is already taken. Please pick another.")
-            elif _fresh:
+                _ok = None
+            if _ok:
                 choose_user(_nm)
                 rerun_app()
+            elif _ok is False:
+                if _is_new:
+                    st.error("That name is already taken. Please pick another name.")
+                else:
+                    st.error("Invalid name. There is no profile with that name.")
+    if st.button("Back", key="auth_back"):
+        st.session_state.auth_mode = ""
+        st.session_state.pop("name_in", None)
+        rerun_app()
+    st.button("\u00b7", key="admin_link", on_click=lambda: st.session_state.update(admin_mode="ask"))
     st.stop()
 
 # a user is chosen: point the files at this user and load their data
@@ -4694,12 +4641,15 @@ elif page == "Workout":
         st.session_state.guide_started = False
         st.session_state.guide_idx = 0
         st.session_state.pop("mg_pick", None)
+        st.session_state.pop("mg_saved", None)
+        st.session_state.pop("no_gym", None)
+        st.session_state.pop("no_gym_saved", None)
 
     weekday = now_local().weekday()
     title, sched_items = day_plan(prof["goal"], weekday)
     default_groups = [title] if title in GROUPS else []
     if "mg_pick" not in st.session_state:
-        st.session_state.mg_pick = default_groups
+        st.session_state.mg_pick = list(st.session_state.get("mg_saved", default_groups))
     st.caption("%s, goal: %s" % (now_local().strftime("%A"), prof["goal"]))
     if not st.session_state.guide_started:
         st.info(""+ quote_for(5))
@@ -4715,28 +4665,70 @@ elif page == "Workout":
         else:
             st.subheader("Today in your plan: %s" % title)
         picked = st.multiselect("What do you want to train today? (pick 1 to 3)", GROUPS, key="mg_pick")
+        st.session_state.mg_saved = list(picked)
+        if "no_gym" not in st.session_state:
+            st.session_state.no_gym = bool(st.session_state.get("no_gym_saved", False))
         no_gym = st.checkbox("No gym today? Use no-equipment exercises (hostel room)", key="no_gym")
+        st.session_state.no_gym_saved = bool(no_gym)
         chosen = [g for g in GROUPS if g in picked]
         sel_items = plan_for_groups(prof["goal"], chosen, no_gym)
         too_many = len(chosen) > 3
         if too_many:
             st.warning("Pick at most 3 groups.")
-        if not chosen:
-            st.caption("Pick at least one group to start.")
-        last_g = ""
-        for n, (nm, sn, rn, g) in enumerate(sel_items, 1):
-            if g != last_g:
-                st.markdown("**%s**" % g)
-                last_g = g
-            if is_cardio(nm):
-                ex_row(n, nm, "%d min" % rn)
-            else:
-                ex_row(n, nm, "%d x %s" % (sn, reps_text(nm, rn)))
-        if st.button("Start workout", use_container_width=True, type="primary", disabled=(not chosen or too_many)):
-            st.session_state.guide_run = st.session_state.get("guide_run", 0) + 1
-            st.session_state.celebrated = False
-            ply_start(sel_items, bool(no_gym), plan_name="%s workout" % (chosen[0] if len(chosen) == 1 else "Gym"))
-            rerun_now()
+        # ---- pick the exercises for today: every one ticked until he unticks it
+        head = st.container()
+        picked_names = []
+        _seen = set()
+        if sel_items:
+            if st.session_state.get("tick_day") != today_str():
+                st.session_state.tick_day = today_str()
+                st.session_state.ticks = {}
+            ticks = st.session_state.get("ticks") or {}
+            groups_in_order = []
+            for nm, sn, rn, g in sel_items:
+                if g not in groups_in_order:
+                    groups_in_order.append(g)
+            for g in groups_in_order:
+                rows_g = [(nm, sn, rn) for nm, sn, rn, gg in sel_items if gg == g]
+                def _tick_on(nm, _g=g):
+                    _k = "%s|%s" % (_g, nm)
+                    return bool(st.session_state.get("tick_" + _k, ticks.get(_k, True)))
+                n_on = sum(1 for nm, sn, rn in rows_g if _tick_on(nm))
+                with st.expander("%s \u00b7 %d of %d picked" % (g, n_on, len(rows_g)), expanded=True):
+                    with st.container(key="exbox_" + g.replace(" ", "_")):
+                        for nm, sn, rn in rows_g:
+                            k = "%s|%s" % (g, nm)
+                            on = st.checkbox(nm, value=bool(ticks.get(k, True)), key="tick_" + k)
+                            ticks[k] = on
+                            if is_cardio(nm):
+                                hint = TIPS.get(nm) or ("%d min at a steady pace." % rn)
+                            elif nm in TIMED:
+                                hint = TIPS.get(nm) or ("Hold %d seconds." % rn)
+                            else:
+                                hint = TIPS.get(nm) or ("%d sets of %d reps." % (sn, rn))
+                            st.caption(hint)
+                            if on and nm not in _seen:
+                                _seen.add(nm)
+                                picked_names.append(nm)
+            st.session_state.ticks = ticks
+        start_items = [it for it in sel_items if it[0] in set(picked_names)]
+        with head:
+            if sel_items:
+                st.markdown("<div class='pickline'><b>%d of %d picked</b>"
+                            "<span>Untick anything you are not doing today.</span></div>"
+                            % (len(picked_names), len({nm for nm, sn, rn, g in sel_items})),
+                            unsafe_allow_html=True)
+            if not chosen:
+                st.caption("Pick at least one group to start.")
+            elif not too_many and not picked_names:
+                st.caption("Tick at least one exercise to start.")
+            if st.button("Start workout", use_container_width=True, type="primary",
+                         disabled=(not chosen or too_many or not picked_names)):
+                st.session_state.guide_run = st.session_state.get("guide_run", 0) + 1
+                st.session_state.celebrated = False
+                ply_start(start_items, bool(no_gym),
+                          plan_name="%s workout" % (chosen[0] if len(chosen) == 1 else "Gym"))
+                rerun_now()
         if st.button("7 minute home workout, no equipment", key="home7", use_container_width=True):
             ply_start(HOME7, True, plan_name="7 minute home workout", timed=True)
             rerun_now()
